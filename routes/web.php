@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 
 use App\Http\Controllers\AccountsHeadController;
 use App\Http\Controllers\BranchController;

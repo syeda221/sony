@@ -34,6 +34,7 @@ class StockTransferController extends Controller
             'from_warehouse_id' => 'required|integer|exists:warehouses,id',
             'to_warehouse_id' => 'nullable|required_without:to_shop|integer|exists:warehouses,id',
             'to_shop' => 'nullable|boolean',
+            'explicit_serial_mode' => 'nullable|boolean',
             'product_id' => 'required|array',
             'product_id.*' => 'required|integer|exists:products,id',
             'quantity' => 'required|array',
@@ -47,6 +48,7 @@ class StockTransferController extends Controller
         $fromWarehouse = (int) $request->from_warehouse_id;
         $toWarehouse = $request->to_warehouse_id ? (int) $request->to_warehouse_id : null;
         $toShop = $request->boolean('to_shop');
+        $explicitSerialMode = $request->boolean('explicit_serial_mode');
         $remarks = $request->remarks;
 
         if (! $toShop && ! $toWarehouse) {
@@ -57,19 +59,23 @@ class StockTransferController extends Controller
             return back()->with('error', 'Source and Destination warehouses cannot be the same.')->withInput();
         }
 
-        // Aggregate quantities by product â€” for serial products, use selected_serials count
+        // Aggregate quantities by product -- for serial products, use unique selected_serials count
         $groupped = [];
-        $selectedSerialsMap = $request->input('selected_serials', []); // [ productId => [serial_id, ...] ]
+        $selectedSerialsMap = [];
+        foreach ((array) $request->input('selected_serials', []) as $pid => $ids) {
+            $cleanIds = array_values(array_unique(array_filter(array_map('intval', (array) $ids))));
+            if (! empty($cleanIds)) {
+                $selectedSerialsMap[(int) $pid] = $cleanIds;
+            }
+        }
 
         foreach ($request->product_id as $index => $pid) {
+            $pid = (int) $pid;
             $qty = (float) ($request->quantity[$index] ?? 0);
 
-            // If user selected specific serials for this product, use that count as qty
-            if (isset($selectedSerialsMap[$pid]) && is_array($selectedSerialsMap[$pid])) {
-                $selectedCount = count(array_filter($selectedSerialsMap[$pid]));
-                if ($selectedCount > 0) {
-                    $qty = (float) $selectedCount;
-                }
+            if (isset($selectedSerialsMap[$pid])) {
+                $groupped[$pid] = (float) count($selectedSerialsMap[$pid]);
+                continue;
             }
 
             if ($qty > 0) {
@@ -85,7 +91,7 @@ class StockTransferController extends Controller
         }
 
         try {
-            DB::transaction(function () use ($fromWarehouse, $toWarehouse, $toShop, $remarks, $groupped, $selectedSerialsMap) {
+            DB::transaction(function () use ($fromWarehouse, $toWarehouse, $toShop, $explicitSerialMode, $remarks, $groupped, $selectedSerialsMap) {
                 foreach ($groupped as $productId => $totalQty) {
                     $product = Product::findOrFail($productId);
                     $ppb = $product->pieces_per_box > 0 ? (float) $product->pieces_per_box : 1.0;
@@ -160,21 +166,20 @@ class StockTransferController extends Controller
                         $destStock->save();
 
                         // Move available serials (if any) from source warehouse to destination warehouse
-                        if ($product->tracking_type === 'serial') {
+                        if ($product->tracking_type === 'serial' || ! empty($selectedSerialsMap[$productId])) {
                             $serialMoveCount = (int) round($totalQty);
                             if ($serialMoveCount > 0) {
                                 // Check if user manually selected specific serials for this product
-                                $userSelectedIds = isset($selectedSerialsMap[$productId])
-                                    ? array_filter(array_map('intval', (array) $selectedSerialsMap[$productId]))
-                                    : [];
+                                $userSelectedIds = $selectedSerialsMap[$productId] ?? [];
 
-                                if (!empty($userSelectedIds)) {
+                                if (! empty($userSelectedIds)) {
                                     // --- USER SELECTED SPECIFIC SERIALS ---
                                     // Verify every selected serial belongs to this product, source warehouse, and is available
                                     $validSerials = ProductSerial::whereIn('id', $userSelectedIds)
                                         ->where('product_id', $productId)
                                         ->where('warehouse_id', $fromWarehouse)
                                         ->where('status', 'available')
+                                        ->lockForUpdate()
                                         ->pluck('id');
 
                                     if ($validSerials->count() !== count($userSelectedIds)) {
@@ -183,7 +188,16 @@ class StockTransferController extends Controller
 
                                     $serialIds = $validSerials;
                                 } else {
-                                    // --- FALLBACK: auto-select oldest serials (non-serial-tracked flow) ---
+                                    $availInSourceCount = ProductSerial::where('product_id', $productId)
+                                        ->where('warehouse_id', $fromWarehouse)
+                                        ->where('status', 'available')
+                                        ->count();
+
+                                    if ($explicitSerialMode && $availInSourceCount > 0) {
+                                        throw new \Exception("Please select which serial number(s) to transfer for {$product->item_name}.");
+                                    }
+
+                                    // --- FALLBACK: auto-select oldest serials when not submitted via explicit serial picker ---
                                     $serialIds = ProductSerial::where('product_id', $productId)
                                         ->where('warehouse_id', $fromWarehouse)
                                         ->where('status', 'available')
@@ -358,6 +372,7 @@ class StockTransferController extends Controller
         return response()->json([
             'quantity' => $avail,
             'total_pieces' => $avail,
+            'tracking_type' => $product ? ($product->tracking_type ?? 'simple') : 'simple',
         ]);
     }
 
@@ -370,77 +385,106 @@ class StockTransferController extends Controller
             return response()->json([]);
         }
 
+        $product = Product::find($productId);
+        $fallbackCost = $product ? (float) ($product->purchase_price ?? $product->price ?? 0) : 0.0;
+
         $serials = ProductSerial::where('product_id', $productId)
             ->where('warehouse_id', $warehouseId)
             ->where('status', 'available')
-            ->select('id', 'serial_number', 'cost_price')
+            ->select('id', 'serial_number', 'cost_price', 'variant_key')
             ->orderBy('serial_number')
-            ->get();
+            ->orderBy('id')
+            ->get()
+            ->map(function ($s) use ($fallbackCost) {
+                $cost = (float) ($s->cost_price ?? 0);
+                if ($cost <= 0) {
+                    $cost = $fallbackCost;
+                }
+                return [
+                    'id' => $s->id,
+                    'serial_number' => $s->serial_number,
+                    'cost_price' => $cost,
+                    'variant_key' => $s->variant_key,
+                ];
+            });
 
         return response()->json($serials);
     }
 
     public function getProductsByWarehouse(Request $request)
     {
-        $warehouseId = $request->warehouse_id;
+        $warehouseId = (int) $request->warehouse_id;
         if (! $warehouseId) {
             return response()->json([]);
         }
 
-        $stocks = WarehouseStock::with('product')
-            ->where('warehouse_id', $warehouseId)
-            ->get();
+        $stocks = WarehouseStock::where('warehouse_id', $warehouseId)
+            ->get()
+            ->keyBy('product_id');
 
-        $serialProductIds = ProductSerial::where('warehouse_id', $warehouseId)
+        $serialCounts = ProductSerial::where('warehouse_id', $warehouseId)
             ->where('status', 'available')
-            ->distinct()
-            ->pluck('product_id')
-            ->toArray();
+            ->selectRaw('product_id, COUNT(*) as cnt')
+            ->groupBy('product_id')
+            ->pluck('cnt', 'product_id');
 
-        $batchProductIds = ProductBatch::where('warehouse_id', $warehouseId)
+        $batchSums = ProductBatch::where('warehouse_id', $warehouseId)
             ->where('qty', '>', 0)
-            ->distinct()
-            ->pluck('product_id')
-            ->toArray();
+            ->selectRaw('product_id, SUM(qty) as total_qty')
+            ->groupBy('product_id')
+            ->pluck('total_qty', 'product_id');
 
-        $allProductIds = array_unique(array_merge(
-            $stocks->pluck('product_id')->toArray(),
-            $serialProductIds,
-            $batchProductIds
-        ));
+        $allProductIds = array_values(array_unique(array_merge(
+            $stocks->keys()->toArray(),
+            $serialCounts->keys()->toArray(),
+            $batchSums->keys()->toArray()
+        )));
+
+        if (empty($allProductIds)) {
+            return response()->json([]);
+        }
+
+        $productsMap = Product::whereIn('id', $allProductIds)->get()->keyBy('id');
 
         $products = [];
         foreach ($allProductIds as $pid) {
-            $product = Product::find($pid);
-            if (! $product) continue;
+            $product = $productsMap->get($pid);
+            if (! $product) {
+                continue;
+            }
 
-            $stock = $stocks->firstWhere('product_id', $pid);
+            $stock = $stocks->get($pid);
             $ppb = $product->pieces_per_box > 0 ? (float) $product->pieces_per_box : 1.0;
             $avail = $stock ? (float) $stock->total_pieces : 0.0;
             if ($avail <= 0 && $stock && (float) $stock->quantity > 0) {
                 $avail = (float) $stock->quantity * $ppb;
             }
 
-            if ($product->tracking_type === 'serial') {
-                $sCnt = (float) ProductSerial::where('product_id', $pid)->where('warehouse_id', $warehouseId)->where('status', 'available')->count();
-                $avail = max($avail, $sCnt);
-            } elseif ($product->tracking_type === 'batch') {
-                $bSum = (float) ProductBatch::where('product_id', $pid)->where('warehouse_id', $warehouseId)->where('qty', '>', 0)->sum('qty');
-                $avail = max($avail, $bSum);
+            $serialCount = (float) ($serialCounts->get($pid) ?? 0);
+            $batchSum = (float) ($batchSums->get($pid) ?? 0);
+
+            $trackingType = $product->tracking_type ?? 'simple';
+            if ($trackingType === 'serial' || $serialCount > 0) {
+                $avail = max($avail, $serialCount);
+                if ($serialCount > 0) {
+                    $trackingType = 'serial';
+                }
+            } elseif ($trackingType === 'batch' || $batchSum > 0) {
+                $avail = max($avail, $batchSum);
             }
 
             if ($avail > 0) {
                 $code = $product->item_code ? " ({$product->item_code})" : '';
                 $products[] = [
-                    'id'            => $product->id,
-                    'item_name'     => $product->item_name . $code,
+                    'id'              => $product->id,
+                    'item_name'       => $product->item_name . $code,
                     'available_stock' => $avail,
-                    'tracking_type' => $product->tracking_type ?? 'none',
+                    'tracking_type'   => $trackingType,
                 ];
             }
         }
 
-        usort($products, fn($a, $b) => strcmp($a['item_name'], $b['item_name']));
+        usort($products, fn ($a, $b) => strcmp($a['item_name'], $b['item_name']));
 
         return response()->json($products);
     }

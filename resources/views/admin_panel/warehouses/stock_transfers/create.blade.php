@@ -2,26 +2,44 @@
 @section('content')
     <div class="card shadow-sm border-0">
         <div class="card-header">
-            <h5>➕ New Stock Transfer</h5>
+            <h5 class="mb-0">➕ New Stock Transfer</h5>
         </div>
         <div class="card-body">
             <form action="{{ route('stock_transfers.store') }}" method="POST" id="transfer_form">
                 @csrf
+                <input type="hidden" name="explicit_serial_mode" value="1">
+
                 @if (session('success'))
                     <div class="alert alert-success alert-dismissible fade show" role="alert">
                         {{ session('success') }}
-                        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+                        <button type="button" class="close" data-dismiss="alert" aria-label="Close">
+                            <span aria-hidden="true">&times;</span>
+                        </button>
                     </div>
                 @endif
                 @if (session('error'))
                     <div class="alert alert-danger alert-dismissible fade show" role="alert">
                         {{ session('error') }}
-                        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+                        <button type="button" class="close" data-dismiss="alert" aria-label="Close">
+                            <span aria-hidden="true">&times;</span>
+                        </button>
+                    </div>
+                @endif
+                @if ($errors->any())
+                    <div class="alert alert-danger alert-dismissible fade show" role="alert">
+                        <ul class="mb-0">
+                            @foreach ($errors->all() as $error)
+                                <li>{{ $error }}</li>
+                            @endforeach
+                        </ul>
+                        <button type="button" class="close" data-dismiss="alert" aria-label="Close">
+                            <span aria-hidden="true">&times;</span>
+                        </button>
                     </div>
                 @endif
 
                 <div class="mb-3">
-                    <label>From Warehouse</label>
+                    <label class="font-weight-bold">From Warehouse</label>
                     <select name="from_warehouse_id" id="from_warehouse_id" class="form-control" required>
                         <option value="">Select Warehouse</option>
                         @foreach ($warehouses as $warehouse)
@@ -33,7 +51,7 @@
                 <div class="mb-3">
                     <div class="row">
                         <div class="col-lg-6">
-                            <label class="form-label fw-bold">To Warehouse</label>
+                            <label class="form-label font-weight-bold">To Warehouse</label>
                             <select name="to_warehouse_id" id="to_warehouse_id" class="form-control" required>
                                 <option value="">Select Destination Warehouse</option>
                                 @foreach ($warehouses as $warehouse)
@@ -42,17 +60,17 @@
                             </select>
                         </div>
                         <div class="col-lg-6">
-                            <label class="form-label fw-bold" for="toShop">Or Transfer to Shop</label>
-                            <div class="form-check form-switch pt-2">
+                            <label class="form-label font-weight-bold" for="toShop">Or Transfer to Shop</label>
+                            <div class="form-check pt-2">
                                 <input class="form-check-input" type="checkbox" name="to_shop" value="1" id="toShop">
-                                <label class="form-check-label ms-2" for="toShop">Transfer Directly to Shop</label>
+                                <label class="form-check-label ml-1" for="toShop">Transfer Directly to Shop</label>
                             </div>
                         </div>
                     </div>
                 </div>
 
                 <div class="d-flex justify-content-between align-items-center mb-2">
-                    <label class="form-label fw-bold mb-0">Products to Transfer</label>
+                    <label class="form-label font-weight-bold mb-0">Products to Transfer</label>
                     <button type="button" class="btn btn-sm btn-outline-primary" id="btn_add_row">
                         <i class="fas fa-plus"></i> Add Another Product
                     </button>
@@ -61,30 +79,34 @@
                 <table class="table table-bordered text-center align-middle" id="product_table">
                     <thead class="table-light">
                         <tr>
-                            <th style="width: 40%;">Product</th>
-                            <th style="width: 15%;">Available Stock</th>
-                            <th style="width: 15%;">Transfer Qty</th>
+                            <th style="width: 45%;">Product</th>
+                            <th style="width: 18%;">Available Stock</th>
+                            <th style="width: 22%;">Transfer Qty</th>
                             <th style="width: 15%;">Action</th>
                         </tr>
                     </thead>
                     <tbody id="product_body">
                         <tr class="product_row">
                             <td>
-                                <select name="product_id[]" class="form-control product-select" required>
+                                <select name="product_id[]" class="form-control product-select">
                                     <option value="">Select Warehouse First</option>
                                 </select>
-                                <div class="invalid-feedback product-error"
-                                    style="display:none; font-size: 0.85rem; text-align: left;">
+                                <div class="invalid-feedback product-error text-left" style="display:none; font-size: 0.85rem;">
                                     Product already selected
+                                </div>
+                                <div class="serial-row-info mt-2 text-left" style="display:none;">
+                                    <button type="button" class="btn btn-sm btn-warning btn-open-serials font-weight-bold">
+                                        🔢 Select Serials
+                                    </button>
+                                    <span class="serial-summary small ml-2"></span>
                                 </div>
                             </td>
                             <td>
                                 <input type="number" name="available_stock[]" class="form-control stock" readonly placeholder="0">
                             </td>
                             <td>
-                                <input type="number" name="quantity[]" class="form-control quantity" required min="1" placeholder="Qty">
-                                <div class="invalid-feedback stock-error"
-                                    style="display:none; font-size: 0.85rem; text-align: left;">
+                                <input type="number" name="quantity[]" class="form-control quantity" min="1" placeholder="Qty">
+                                <div class="invalid-feedback stock-error text-left" style="display:none; font-size: 0.85rem;">
                                     Insufficient Stock
                                 </div>
                             </td>
@@ -95,38 +117,49 @@
                     </tbody>
                 </table>
 
-                {{-- Serial Selection Modal/Panel --}}
-                <div id="serial_panel" class="card border-warning mb-3" style="display:none;">
-                    <div class="card-header bg-warning text-dark fw-bold">
-                        🔢 Select Serials to Transfer — <span id="serial_product_name"></span>
-                        <span class="badge bg-dark ms-2" id="serial_selected_count">0 selected</span>
-                    </div>
-                    <div class="card-body" style="max-height: 300px; overflow-y: auto;">
-                        <div id="serial_loading" class="text-center text-muted py-3" style="display:none;">
-                            <span class="spinner-border spinner-border-sm"></span> Loading serials...
-                        </div>
-                        <div id="serial_empty" class="text-center text-danger py-3" style="display:none;">
-                            No available serials found in this warehouse.
-                        </div>
-                        <div id="serial_list" class="row g-2"></div>
-                    </div>
-                    <div class="card-footer d-flex justify-content-between align-items-center">
+                {{-- Serial Selection Panel --}}
+                <div id="serial_panel" class="card border-warning mb-3 shadow-sm" style="display:none;">
+                    <div class="card-header bg-warning text-dark font-weight-bold d-flex justify-content-between align-items-center">
                         <div>
-                            <button type="button" class="btn btn-sm btn-outline-secondary me-1" id="btn_select_all_serials">Select All</button>
+                            🔢 Select Serials to Transfer — <span id="serial_product_name"></span>
+                            <span class="badge badge-dark ml-2" id="serial_selected_count">0 selected</span>
+                        </div>
+                        <button type="button" class="close" id="btn_close_serial_panel" aria-label="Close">
+                            <span aria-hidden="true">&times;</span>
+                        </button>
+                    </div>
+                    <div class="card-body">
+                        <div class="mb-2" id="serial_search_wrap" style="display:none;">
+                            <input type="text" id="serial_search_input" class="form-control form-control-sm" placeholder="🔍 Search serial number...">
+                        </div>
+                        <div style="max-height: 280px; overflow-y: auto; overflow-x: hidden;">
+                            <div id="serial_loading" class="text-center text-muted py-3" style="display:none;">
+                                <span class="spinner-border spinner-border-sm"></span> Loading serials...
+                            </div>
+                            <div id="serial_empty" class="text-center text-danger py-3" style="display:none;">
+                                No available serials found in this warehouse.
+                            </div>
+                            <div id="serial_list" class="row"></div>
+                        </div>
+                    </div>
+                    <div class="card-footer d-flex justify-content-between align-items-center flex-wrap">
+                        <div>
+                            <button type="button" class="btn btn-sm btn-outline-secondary mr-1" id="btn_select_all_serials">Select All</button>
                             <button type="button" class="btn btn-sm btn-outline-secondary" id="btn_clear_serials">Clear All</button>
                         </div>
                         <div>
-                            <span class="text-muted small" id="serial_confirm_msg"></span>
-                            <button type="button" class="btn btn-sm btn-success ms-2" id="btn_confirm_serials">✔ Confirm Selection</button>
+                            <span class="text-muted small mr-2" id="serial_confirm_msg"></span>
+                            <button type="button" class="btn btn-sm btn-success" id="btn_confirm_serials">✔ Confirm Selection</button>
                         </div>
                     </div>
-                    {{-- Hidden inputs for selected serial IDs (populated by JS) --}}
-                    <div id="serial_hidden_inputs"></div>
                 </div>
 
+                {{-- Hidden inputs for selected serial IDs (populated by JS) --}}
+                <div id="serial_hidden_inputs"></div>
+
                 <div class="mb-3">
-                    <label>Remarks</label>
-                    <textarea name="remarks" class="form-control"></textarea>
+                    <label class="font-weight-bold">Remarks</label>
+                    <textarea name="remarks" class="form-control" rows="2"></textarea>
                 </div>
 
                 <button type="submit" class="btn btn-success" id="btn_submit" disabled>Transfer Stock</button>
@@ -134,16 +167,23 @@
         </div>
     </div>
 @endsection
-<script src="{{ asset('assets/js/jquery.min.js') }}"></script>
 
+@section('scripts')
 <script>
 $(document).ready(function() {
-    let availableProducts = [];
+    let availableProducts    = [];
+    let serialPanelProductId = null;
+    let serialPanelRow       = null;
+    let confirmedSerials     = {}; // { productId: [{ id, serial_number, cost_price }, ...] }
 
-    // State for serial panel
-    let serialPanelProductId   = null;   // which product is currently open in the serial panel
-    let serialPanelRow         = null;   // which table row
-    let confirmedSerials       = {};     // { productId: [{ id, serial_number, cost_price }, ...] }
+    function escapeHtml(str) {
+        return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
 
     // ─────────────────────────────────────────────────────────────
     // Toggle Shop vs Warehouse
@@ -161,13 +201,18 @@ $(document).ready(function() {
     // ─────────────────────────────────────────────────────────────
     // 1. Fetch Products when Source Warehouse Changes
     // ─────────────────────────────────────────────────────────────
-    $('#from_warehouse_id').change(function() {
+    $('#from_warehouse_id').on('change', function() {
         var warehouseId = $(this).val();
 
-        // Reset everything
+        // Reset all product rows & serial state cleanly
         availableProducts = [];
-        confirmedSerials = {};
+        confirmedSerials  = {};
+        rebuildHiddenSerialInputs();
         clearSerialPanel();
+
+        $('.product_row').each(function() {
+            resetRowState($(this));
+        });
         updateAllProductDropdowns();
 
         if (!warehouseId) return;
@@ -186,245 +231,338 @@ $(document).ready(function() {
 
         $.ajax({
             url: "{{ route('get.products.by.warehouse') }}",
+            method: 'GET',
+            dataType: 'json',
             data: { warehouse_id: warehouseId },
             success: function(products) {
-                availableProducts = products;
+                availableProducts = Array.isArray(products) ? products : [];
                 updateAllProductDropdowns();
             },
-            error: function() {
+            error: function(xhr) {
+                console.error('getProductsByWarehouse error:', xhr.status, xhr.responseText);
                 alert('Error fetching products for this warehouse');
             }
         });
     });
 
-    $('#to_warehouse_id').change(function() {
+    $('#to_warehouse_id').on('change', function() {
         validateForm();
     });
 
-    // ─────────────────────────────────────────────────────────────
-    // Update all product dropdowns
-    // ─────────────────────────────────────────────────────────────
+    function resetRowState(row) {
+        var prevPid = row.data('prev-pid');
+        if (prevPid && confirmedSerials[prevPid]) {
+            delete confirmedSerials[prevPid];
+            rebuildHiddenSerialInputs();
+        }
+        row.data('prev-pid', '');
+        row.data('tracking', 'simple');
+        row.find('.stock').val('').removeClass('text-danger font-weight-bold');
+        row.find('.quantity').val('').prop('readonly', false).removeAttr('max').removeClass('is-invalid').css('background-color', '');
+        row.find('.stock-error').hide();
+        row.find('.serial-row-info').hide();
+        row.find('.serial-summary').text('').removeClass('text-success text-danger');
+        row.find('.btn-open-serials').text('🔢 Select Serials');
+    }
+
     function updateAllProductDropdowns() {
         $('.product-select').each(function() {
             var currentVal = $(this).val();
-            var options = '<option value="">Select Product</option>';
+            var html = '<option value="">Select Product</option>';
 
             if (availableProducts.length === 0) {
-                options = '<option value="">No available stock in this warehouse</option>';
+                html = '<option value="">No available stock in this warehouse</option>';
             } else {
                 availableProducts.forEach(function(p) {
-                    var selected = (p.id == currentVal) ? 'selected' : '';
-                    options += `<option value="${p.id}" data-tracking="${p.tracking_type || ''}" ${selected}>${p.item_name} (Stock: ${p.available_stock})</option>`;
+                    var selected = (String(p.id) === String(currentVal)) ? 'selected' : '';
+                    html += `<option value="${escapeHtml(p.id)}" data-tracking="${escapeHtml(p.tracking_type || 'simple')}" ${selected}>${escapeHtml(p.item_name)} (Stock: ${escapeHtml(p.available_stock)})</option>`;
                 });
             }
-            $(this).html(options);
+            $(this).html(html);
 
-            var matching = availableProducts.find(p => p.id == currentVal);
+            var row      = $(this).closest('tr');
+            var matching = availableProducts.find(p => String(p.id) === String(currentVal));
             if (!matching) {
-                $(this).closest('tr').find('.stock').val('');
-                $(this).closest('tr').find('.quantity').val('').removeAttr('max');
+                row.find('.stock').val('');
+                row.find('.quantity').val('').removeAttr('max');
             } else {
-                $(this).closest('tr').find('.stock').val(matching.available_stock);
-                $(this).closest('tr').find('.quantity').attr('max', matching.available_stock);
+                row.find('.stock').val(matching.available_stock);
+                row.find('.quantity').attr('max', matching.available_stock);
             }
         });
         validateForm();
     }
 
     // ─────────────────────────────────────────────────────────────
-    // 2. Product selected → show stock, open serial panel if serial product
+    // 2. Product Selected in a Row
     // ─────────────────────────────────────────────────────────────
     $(document).on('change', '.product-select', function() {
         var currentRow    = $(this).closest('tr');
         var selectedPid   = $(this).val();
         var fromWarehouse = $('#from_warehouse_id').val();
 
-        // Hide serial panel when product changes
+        // Clear any serial panel currently open and clean previous product state on this row
         clearSerialPanel();
+        resetRowState(currentRow);
 
         if (selectedPid && fromWarehouse) {
-            var matching = availableProducts.find(p => p.id == selectedPid);
-            if (matching) {
-                currentRow.find('.stock').val(matching.available_stock);
-                currentRow.find('.quantity').attr('max', matching.available_stock);
+            currentRow.data('prev-pid', selectedPid);
+
+            var productData  = availableProducts.find(p => String(p.id) === String(selectedPid));
+            var trackingType = (productData && productData.tracking_type)
+                ? productData.tracking_type
+                : ($(this).find('option:selected').data('tracking') || 'simple');
+            currentRow.data('tracking', trackingType);
+
+            if (productData) {
+                currentRow.find('.stock').val(productData.available_stock);
+                currentRow.find('.quantity').attr('max', productData.available_stock);
+            }
+
+            if (trackingType === 'serial') {
+                setupSerialRowUi(currentRow, selectedPid);
             }
 
             $.ajax({
                 url: "{{ route('warehouse.stock.quantity') }}",
                 method: 'GET',
+                dataType: 'json',
                 data: { warehouse_id: fromWarehouse, product_id: selectedPid },
                 success: function(response) {
+                    // Guard against stale response if user already changed product
+                    if (String(currentRow.find('.product-select').val()) !== String(selectedPid)) {
+                        return;
+                    }
+
                     var avail = response.quantity !== undefined ? response.quantity : (response.total_pieces || 0);
                     currentRow.find('.stock').val(avail);
                     currentRow.find('.quantity').attr('max', avail);
+
                     if (avail <= 0) {
-                        currentRow.find('.stock').addClass('text-danger fw-bold');
+                        currentRow.find('.stock').addClass('text-danger font-weight-bold');
                     } else {
-                        currentRow.find('.stock').removeClass('text-danger fw-bold');
+                        currentRow.find('.stock').removeClass('text-danger font-weight-bold');
+                    }
+
+                    var resolvedTracking = response.tracking_type || trackingType;
+                    currentRow.data('tracking', resolvedTracking);
+
+                    if (resolvedTracking === 'serial' && avail > 0) {
+                        setupSerialRowUi(currentRow, selectedPid);
+                        openSerialPanel(
+                            selectedPid,
+                            productData ? productData.item_name : currentRow.find('.product-select option:selected').text(),
+                            fromWarehouse,
+                            currentRow
+                        );
                     }
                     validateForm();
-
-                    // --- Open Serial Panel if serial-tracked product ---
-                    var selectedOption = currentRow.find('.product-select option:selected');
-                    var trackingType   = selectedOption.data('tracking');
-
-                    // Also check from availableProducts array (in case data-tracking not set)
-                    var productData = availableProducts.find(p => p.id == selectedPid);
-                    if (productData && productData.tracking_type) {
-                        trackingType = productData.tracking_type;
+                },
+                error: function() {
+                    // Fall back cleanly to cached availableProducts data
+                    if (trackingType === 'serial' && productData && productData.available_stock > 0) {
+                        openSerialPanel(selectedPid, productData.item_name, fromWarehouse, currentRow);
                     }
-
-                    if (trackingType === 'serial' && avail > 0) {
-                        openSerialPanel(selectedPid, productData ? productData.item_name : 'Product', fromWarehouse, currentRow);
-                    }
+                    validateForm();
                 }
             });
-        } else {
-            currentRow.find('.stock').val('');
-            currentRow.find('.quantity').removeAttr('max');
-            validateForm();
+
+            // Auto-add new blank row if user filled the last row
+            if ($('#product_body tr:last').is(currentRow)) {
+                addNewRow();
+            }
         }
 
-        // Auto-add new row if it's the last one and product selected
-        if ($('#product_body tr:last').is(currentRow) && selectedPid) {
-            addNewRow();
+        validateForm();
+    });
+
+    function setupSerialRowUi(row, pid) {
+        var qtyInput = row.find('.quantity');
+        qtyInput.prop('readonly', true).css('background-color', '#f8f9fa');
+
+        var serials = confirmedSerials[pid] || [];
+        row.find('.serial-row-info').show();
+        if (serials.length > 0) {
+            qtyInput.val(serials.length);
+            var listStr = serials.map(s => s.serial_number).join(', ');
+            row.find('.btn-open-serials').text('✏️ Change Serials (' + serials.length + ')');
+            row.find('.serial-summary')
+                .removeClass('text-danger')
+                .addClass('text-success font-weight-bold')
+                .text('Selected: ' + listStr);
+        } else {
+            qtyInput.val('');
+            row.find('.btn-open-serials').text('🔢 Select Serials');
+            row.find('.serial-summary')
+                .removeClass('text-success font-weight-bold')
+                .addClass('text-danger')
+                .text('Please select serial number(s)');
         }
+    }
+
+    // Re-open serial picker for any row by clicking "Select / Change Serials"
+    $(document).on('click', '.btn-open-serials', function() {
+        var row         = $(this).closest('tr');
+        var pid         = row.find('.product-select').val();
+        var warehouseId = $('#from_warehouse_id').val();
+        if (!pid || !warehouseId) return;
+
+        var productData = availableProducts.find(p => String(p.id) === String(pid));
+        var name        = productData ? productData.item_name : row.find('.product-select option:selected').text();
+        openSerialPanel(pid, name, warehouseId, row);
     });
 
     // ─────────────────────────────────────────────────────────────
     // Serial Panel Functions
     // ─────────────────────────────────────────────────────────────
     function openSerialPanel(productId, productName, warehouseId, row) {
-        serialPanelProductId = productId;
+        serialPanelProductId = String(productId);
         serialPanelRow       = row;
 
         $('#serial_product_name').text(productName);
         $('#serial_list').html('');
+        $('#serial_search_input').val('');
+        $('#serial_search_wrap').hide();
         $('#serial_loading').show();
         $('#serial_empty').hide();
         $('#serial_panel').show();
-        updateSerialSelectedCount(productId);
+        updateSerialSelectedCount();
 
         $.ajax({
             url: "{{ route('get.serials.by.warehouse') }}",
             method: 'GET',
+            dataType: 'json',
             data: { warehouse_id: warehouseId, product_id: productId },
             success: function(serials) {
                 $('#serial_loading').hide();
-                if (!serials || serials.length === 0) {
+                if (!Array.isArray(serials) || serials.length === 0) {
                     $('#serial_empty').show();
                     return;
                 }
 
-                var alreadyConfirmed = confirmedSerials[productId]
-                    ? confirmedSerials[productId].map(s => s.id)
-                    : [];
+                if (serials.length > 6) {
+                    $('#serial_search_wrap').show();
+                }
 
-                var html = '';
+                var alreadyConfirmed = (confirmedSerials[serialPanelProductId] || []).map(s => String(s.id));
+                var $list = $('#serial_list').empty();
+
                 serials.forEach(function(s) {
-                    var checked = alreadyConfirmed.includes(s.id) ? 'checked' : '';
-                    var cost    = s.cost_price ? ' — Cost: Rs ' + parseFloat(s.cost_price).toLocaleString() : '';
-                    html += `
-                        <div class="col-md-4 col-sm-6">
-                            <div class="form-check border rounded p-2 serial-card ${checked ? 'bg-success bg-opacity-10 border-success' : ''}">
-                                <input class="form-check-input serial-checkbox" type="checkbox"
-                                    value="${s.id}"
-                                    data-serial="${s.serial_number}"
-                                    data-cost="${s.cost_price || 0}"
-                                    id="serial_${s.id}"
-                                    ${checked}>
-                                <label class="form-check-label ms-1" for="serial_${s.id}">
-                                    <strong>${s.serial_number}</strong>
-                                    <small class="text-muted d-block">${cost}</small>
-                                </label>
-                            </div>
-                        </div>`;
+                    var isChecked = alreadyConfirmed.includes(String(s.id));
+                    var costText  = s.cost_price ? ('Cost: Rs ' + parseFloat(s.cost_price).toLocaleString()) : '';
+                    var variant   = s.variant_key ? (' | ' + s.variant_key) : '';
+
+                    var $col = $('<div class="col-md-4 col-sm-6 mb-2 serial-item"></div>')
+                        .attr('data-search', String(s.serial_number || '').toLowerCase());
+
+                    var $card = $('<div class="border rounded p-2 serial-card" style="cursor:pointer;"></div>');
+                    if (isChecked) {
+                        $card.addClass('border-success').css('background-color', '#eefaf1');
+                    }
+
+                    var $checkWrap = $('<div class="form-check mb-0"></div>');
+                    var $cb = $('<input class="form-check-input serial-checkbox" type="checkbox">')
+                        .attr('id', 'serial_' + s.id)
+                        .val(s.id)
+                        .data('serial', s.serial_number)
+                        .data('cost', s.cost_price || 0)
+                        .prop('checked', isChecked);
+
+                    var $lbl = $('<label class="form-check-label ml-1 w-100" style="cursor:pointer;"></label>')
+                        .attr('for', 'serial_' + s.id)
+                        .append($('<strong></strong>').text(s.serial_number))
+                        .append($('<small class="text-muted d-block"></small>').text(costText + variant));
+
+                    $checkWrap.append($cb).append($lbl);
+                    $card.append($checkWrap);
+                    $col.append($card);
+                    $list.append($col);
                 });
-                $('#serial_list').html(html);
-                updateSerialSelectedCount(productId);
+
+                updateSerialSelectedCount();
             },
-            error: function() {
+            error: function(xhr) {
                 $('#serial_loading').hide();
-                $('#serial_list').html('<div class="text-danger">Error loading serials. Please try again.</div>');
+                console.error('getSerialsByWarehouse error:', xhr.status, xhr.responseText);
+                $('#serial_list').html('<div class="col-12 text-danger">Error loading serials. Please try again.</div>');
             }
         });
     }
 
-    // Count checked serials and update badge + hidden inputs
-    function updateSerialSelectedCount(productId) {
+    // Search/filter serials inside panel
+    $('#serial_search_input').on('input', function() {
+        var term = $(this).val().trim().toLowerCase();
+        $('#serial_list .serial-item').each(function() {
+            var match = !term || String($(this).data('search')).includes(term);
+            $(this).toggle(match);
+        });
+    });
+
+    // Clicking anywhere on card (outside checkbox/label) toggles checkbox
+    $(document).on('click', '.serial-card', function(e) {
+        if ($(e.target).is('input, label')) return;
+        var $cb = $(this).find('.serial-checkbox');
+        $cb.prop('checked', !$cb.prop('checked')).trigger('change');
+    });
+
+    function updateSerialSelectedCount() {
         var count = $('.serial-checkbox:checked').length;
         $('#serial_selected_count').text(count + ' selected');
-        $('#serial_confirm_msg').text(count > 0 ? count + ' serial(s) will be transferred.' : '');
+        $('#serial_confirm_msg').text(count > 0 ? (count + ' serial(s) will be transferred.') : 'Select serial(s) to transfer');
 
-        // Highlight cards
         $('.serial-checkbox').each(function() {
-            var card = $(this).closest('.serial-card');
+            var $card = $(this).closest('.serial-card');
             if ($(this).is(':checked')) {
-                card.addClass('bg-success bg-opacity-10 border-success');
+                $card.addClass('border-success').css('background-color', '#eefaf1');
             } else {
-                card.removeClass('bg-success bg-opacity-10 border-success');
+                $card.removeClass('border-success').css('background-color', '');
             }
         });
     }
 
     $(document).on('change', '.serial-checkbox', function() {
-        updateSerialSelectedCount(serialPanelProductId);
+        updateSerialSelectedCount();
     });
 
-    // Select All
     $('#btn_select_all_serials').on('click', function() {
-        $('.serial-checkbox').prop('checked', true);
-        updateSerialSelectedCount(serialPanelProductId);
+        $('#serial_list .serial-item:visible .serial-checkbox').prop('checked', true);
+        updateSerialSelectedCount();
     });
 
-    // Clear All
     $('#btn_clear_serials').on('click', function() {
         $('.serial-checkbox').prop('checked', false);
-        updateSerialSelectedCount(serialPanelProductId);
+        updateSerialSelectedCount();
     });
 
-    // Confirm serial selection — set qty in row + hidden inputs
+    $('#btn_close_serial_panel').on('click', function() {
+        clearSerialPanel();
+    });
+
+    // Confirm serial selection
     $('#btn_confirm_serials').on('click', function() {
+        if (!serialPanelProductId) return;
+
         var selectedSerials = [];
         $('.serial-checkbox:checked').each(function() {
             selectedSerials.push({
-                id:            parseInt($(this).val()),
+                id:            parseInt($(this).val(), 10),
                 serial_number: $(this).data('serial'),
                 cost_price:    $(this).data('cost')
             });
         });
 
         if (selectedSerials.length === 0) {
-            alert('Please select at least one serial to transfer.');
+            alert('Please select at least one serial number to transfer.');
             return;
         }
 
-        // Store confirmed
         confirmedSerials[serialPanelProductId] = selectedSerials;
-
-        // Update qty in the row
-        if (serialPanelRow) {
-            serialPanelRow.find('.quantity').val(selectedSerials.length).attr('max', selectedSerials.length);
-            serialPanelRow.find('.stock').val(serialPanelRow.find('.stock').val()); // keep
-        }
-
-        // Rebuild hidden inputs for this product
         rebuildHiddenSerialInputs();
 
-        // Show confirmation badge in row
         if (serialPanelRow) {
-            var serialNumList = selectedSerials.map(s => s.serial_number).join(', ');
-            var existingBadge = serialPanelRow.find('.serial-badge');
-            if (existingBadge.length) {
-                existingBadge.html('✅ <strong>' + selectedSerials.length + ' serial(s):</strong> ' + serialNumList);
-            } else {
-                serialPanelRow.find('td:first').append(
-                    '<div class="serial-badge mt-1 text-start small text-success">✅ <strong>' + selectedSerials.length + ' serial(s):</strong> ' + serialNumList + '</div>'
-                );
-            }
+            setupSerialRowUi(serialPanelRow, serialPanelProductId);
         }
 
-        // Close panel
         clearSerialPanel();
         validateForm();
     });
@@ -434,20 +572,32 @@ $(document).ready(function() {
         $('#serial_list').html('');
         $('#serial_product_name').text('');
         $('#serial_selected_count').text('0 selected');
+        $('#serial_confirm_msg').text('');
+        $('#serial_search_input').val('');
+        $('#serial_search_wrap').hide();
         serialPanelProductId = null;
         serialPanelRow       = null;
     }
 
-    // Rebuild ALL hidden serial inputs from confirmedSerials
     function rebuildHiddenSerialInputs() {
-        var container = $('#serial_hidden_inputs');
-        container.html('');
+        var $container = $('#serial_hidden_inputs').empty();
+        // Collect only currently active product IDs in table rows
+        var activePids = new Set();
+        $('.product-select').each(function() {
+            var val = $(this).val();
+            if (val) activePids.add(String(val));
+        });
+
         Object.keys(confirmedSerials).forEach(function(pid) {
-            var serials = confirmedSerials[pid];
-            serials.forEach(function(s) {
-                container.append(
-                    `<input type="hidden" name="selected_serials[${pid}][]" value="${s.id}">`
-                );
+            if (!activePids.has(String(pid))) {
+                delete confirmedSerials[pid];
+                return;
+            }
+            (confirmedSerials[pid] || []).forEach(function(s) {
+                $('<input type="hidden">')
+                    .attr('name', 'selected_serials[' + pid + '][]')
+                    .val(s.id)
+                    .appendTo($container);
             });
         });
     }
@@ -456,25 +606,23 @@ $(document).ready(function() {
     // 3. Validate Form
     // ─────────────────────────────────────────────────────────────
     function validateForm() {
-        let isValid = true;
+        let isValid       = true;
         let productCounts = {};
         let hasAtLeastOne = false;
 
-        var fromWh  = $('#from_warehouse_id').val();
-        var toWh    = $('#to_warehouse_id').val();
-        var toShop  = $('#toShop').is(':checked');
+        var fromWh = $('#from_warehouse_id').val();
+        var toWh   = $('#to_warehouse_id').val();
+        var toShop = $('#toShop').is(':checked');
 
         if (!fromWh) isValid = false;
         if (!toShop && !toWh) isValid = false;
         if (!toShop && fromWh && toWh && fromWh == toWh) isValid = false;
 
-        // Count product occurrences
         $('.product-select').each(function() {
             let val = $(this).val();
             if (val) productCounts[val] = (productCounts[val] || 0) + 1;
         });
 
-        // Validate duplicates
         $('.product-select').each(function() {
             let val      = $(this).val();
             let errorDiv = $(this).next('.product-error');
@@ -488,35 +636,73 @@ $(document).ready(function() {
             }
         });
 
-        // Validate quantities
-        $('.quantity').each(function() {
-            var entered        = parseFloat($(this).val()) || 0;
-            var max            = parseFloat($(this).attr('max')) || 0;
-            var productSelected = $(this).closest('tr').find('.product-select').val();
-            var errorDiv       = $(this).next('.stock-error');
+        $('.product_row').each(function() {
+            var $row            = $(this);
+            var productSelected = $row.find('.product-select').val();
+            var $qtyInput       = $row.find('.quantity');
+            var errorDiv        = $row.find('.stock-error');
+            var trackingType    = $row.data('tracking') || 'simple';
 
-            if (productSelected) {
-                if (entered > 0) hasAtLeastOne = true;
-                if (entered > max) {
-                    $(this).addClass('is-invalid');
-                    errorDiv.text('Insufficient Stock! Available: ' + max).show();
+            if (!productSelected) {
+                $qtyInput.removeClass('is-invalid');
+                errorDiv.hide();
+                return;
+            }
+
+            var entered = parseFloat($qtyInput.val()) || 0;
+            var max     = parseFloat($qtyInput.attr('max')) || 0;
+
+            if (trackingType === 'serial') {
+                var picked = confirmedSerials[String(productSelected)] || [];
+                if (picked.length === 0) {
                     isValid = false;
-                } else if (entered <= 0 && $(this).prop('required')) {
-                    isValid = false;
-                } else {
-                    $(this).removeClass('is-invalid');
-                    errorDiv.hide();
+                    return;
                 }
+                entered = picked.length;
+            }
+
+            if (entered > 0) {
+                hasAtLeastOne = true;
+            } else {
+                isValid = false;
+            }
+
+            if (entered > max) {
+                $qtyInput.addClass('is-invalid');
+                errorDiv.text('Insufficient Stock! Available: ' + max).show();
+                isValid = false;
+            } else {
+                $qtyInput.removeClass('is-invalid');
+                errorDiv.hide();
             }
         });
 
         if (!hasAtLeastOne) isValid = false;
 
         $('#btn_submit').prop('disabled', !isValid);
+        return isValid;
     }
 
     $(document).on('input', '.quantity', validateForm);
-    $(document).on('change', '.product-select', validateForm);
+
+    // Strip any empty product rows cleanly before submit & ensure hidden inputs match
+    $('#transfer_form').on('submit', function(e) {
+        if (!validateForm()) {
+            e.preventDefault();
+            return false;
+        }
+
+        // Remove blank trailing rows (where no product was selected)
+        $('.product_row').each(function() {
+            if (!$(this).find('.product-select').val()) {
+                if ($('.product_row').length > 1) {
+                    $(this).remove();
+                }
+            }
+        });
+
+        rebuildHiddenSerialInputs();
+    });
 
     // ─────────────────────────────────────────────────────────────
     // 4. Remove Row
@@ -525,23 +711,21 @@ $(document).ready(function() {
         var row = $(this).closest('tr');
         var pid = row.find('.product-select').val();
 
-        // Clear confirmed serials for this product
-        if (pid && confirmedSerials[pid]) {
-            delete confirmedSerials[pid];
-            rebuildHiddenSerialInputs();
+        if (serialPanelRow && serialPanelRow.is(row)) {
+            clearSerialPanel();
         }
 
         if ($('#product_body tr').length > 1) {
             row.remove();
+            if (pid && confirmedSerials[pid]) {
+                delete confirmedSerials[pid];
+            }
         } else {
             row.find('select').val('');
-            row.find('input').val('');
-            row.find('.stock').val('');
-            row.find('.quantity').removeClass('is-invalid');
-            row.find('.serial-badge').remove();
+            resetRowState(row);
         }
 
-        clearSerialPanel();
+        rebuildHiddenSerialInputs();
         validateForm();
     });
 
@@ -552,7 +736,7 @@ $(document).ready(function() {
         var options = '<option value="">Select Product</option>';
         if (availableProducts.length > 0) {
             availableProducts.forEach(function(p) {
-                options += `<option value="${p.id}" data-tracking="${p.tracking_type || ''}">${p.item_name} (Stock: ${p.available_stock})</option>`;
+                options += `<option value="${escapeHtml(p.id)}" data-tracking="${escapeHtml(p.tracking_type || 'simple')}">${escapeHtml(p.item_name)} (Stock: ${escapeHtml(p.available_stock)})</option>`;
             });
         } else {
             options = '<option value="">Select Warehouse First</option>';
@@ -561,19 +745,25 @@ $(document).ready(function() {
         var row = `
             <tr class="product_row">
                 <td>
-                    <select name="product_id[]" class="form-control product-select" required>
+                    <select name="product_id[]" class="form-control product-select">
                         ${options}
                     </select>
-                    <div class="invalid-feedback product-error" style="display:none; font-size: 0.85rem; text-align: left;">
+                    <div class="invalid-feedback product-error text-left" style="display:none; font-size: 0.85rem;">
                         Product already selected
+                    </div>
+                    <div class="serial-row-info mt-2 text-left" style="display:none;">
+                        <button type="button" class="btn btn-sm btn-warning btn-open-serials font-weight-bold">
+                            🔢 Select Serials
+                        </button>
+                        <span class="serial-summary small ml-2"></span>
                     </div>
                 </td>
                 <td>
                     <input type="number" name="available_stock[]" class="form-control stock" readonly placeholder="0">
                 </td>
                 <td>
-                    <input type="number" name="quantity[]" class="form-control quantity" required min="1" placeholder="Qty">
-                    <div class="invalid-feedback stock-error" style="display:none; font-size: 0.85rem; text-align: left;">
+                    <input type="number" name="quantity[]" class="form-control quantity" min="1" placeholder="Qty">
+                    <div class="invalid-feedback stock-error text-left" style="display:none; font-size: 0.85rem;">
                         Insufficient Stock
                     </div>
                 </td>
@@ -590,3 +780,4 @@ $(document).ready(function() {
     });
 });
 </script>
+@endsection
