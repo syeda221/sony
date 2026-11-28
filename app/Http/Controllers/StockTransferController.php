@@ -39,6 +39,9 @@ class StockTransferController extends Controller
             'quantity' => 'required|array',
             'quantity.*' => 'required|numeric|min:1',
             'remarks' => 'nullable|string|max:500',
+            'selected_serials' => 'nullable|array',
+            'selected_serials.*' => 'nullable|array',
+            'selected_serials.*.*' => 'nullable|integer|exists:product_serials,id',
         ]);
 
         $fromWarehouse = (int) $request->from_warehouse_id;
@@ -54,10 +57,21 @@ class StockTransferController extends Controller
             return back()->with('error', 'Source and Destination warehouses cannot be the same.')->withInput();
         }
 
-        // Aggregate quantities by product
+        // Aggregate quantities by product â€” for serial products, use selected_serials count
         $groupped = [];
+        $selectedSerialsMap = $request->input('selected_serials', []); // [ productId => [serial_id, ...] ]
+
         foreach ($request->product_id as $index => $pid) {
             $qty = (float) ($request->quantity[$index] ?? 0);
+
+            // If user selected specific serials for this product, use that count as qty
+            if (isset($selectedSerialsMap[$pid]) && is_array($selectedSerialsMap[$pid])) {
+                $selectedCount = count(array_filter($selectedSerialsMap[$pid]));
+                if ($selectedCount > 0) {
+                    $qty = (float) $selectedCount;
+                }
+            }
+
             if ($qty > 0) {
                 if (! isset($groupped[$pid])) {
                     $groupped[$pid] = 0;
@@ -71,7 +85,7 @@ class StockTransferController extends Controller
         }
 
         try {
-            DB::transaction(function () use ($fromWarehouse, $toWarehouse, $toShop, $remarks, $groupped) {
+            DB::transaction(function () use ($fromWarehouse, $toWarehouse, $toShop, $remarks, $groupped, $selectedSerialsMap) {
                 foreach ($groupped as $productId => $totalQty) {
                     $product = Product::findOrFail($productId);
                     $ppb = $product->pieces_per_box > 0 ? (float) $product->pieces_per_box : 1.0;
@@ -149,21 +163,43 @@ class StockTransferController extends Controller
                         if ($product->tracking_type === 'serial') {
                             $serialMoveCount = (int) round($totalQty);
                             if ($serialMoveCount > 0) {
-                                $serialIds = ProductSerial::where('product_id', $productId)
-                                    ->where('warehouse_id', $fromWarehouse)
-                                    ->where('status', 'available')
-                                    ->orderBy('id', 'asc')
-                                    ->limit($serialMoveCount)
-                                    ->pluck('id');
+                                // Check if user manually selected specific serials for this product
+                                $userSelectedIds = isset($selectedSerialsMap[$productId])
+                                    ? array_filter(array_map('intval', (array) $selectedSerialsMap[$productId]))
+                                    : [];
 
-                                if ($serialIds->count() < $serialMoveCount) {
-                                    $fallbackIds = ProductSerial::where('product_id', $productId)
+                                if (!empty($userSelectedIds)) {
+                                    // --- USER SELECTED SPECIFIC SERIALS ---
+                                    // Verify every selected serial belongs to this product, source warehouse, and is available
+                                    $validSerials = ProductSerial::whereIn('id', $userSelectedIds)
+                                        ->where('product_id', $productId)
+                                        ->where('warehouse_id', $fromWarehouse)
                                         ->where('status', 'available')
-                                        ->whereNotIn('id', $serialIds)
-                                        ->orderBy('id', 'asc')
-                                        ->limit($serialMoveCount - $serialIds->count())
                                         ->pluck('id');
-                                    $serialIds = $serialIds->merge($fallbackIds);
+
+                                    if ($validSerials->count() !== count($userSelectedIds)) {
+                                        throw new \Exception("One or more selected serials for {$product->item_name} are not available in the source warehouse. Please refresh and try again.");
+                                    }
+
+                                    $serialIds = $validSerials;
+                                } else {
+                                    // --- FALLBACK: auto-select oldest serials (non-serial-tracked flow) ---
+                                    $serialIds = ProductSerial::where('product_id', $productId)
+                                        ->where('warehouse_id', $fromWarehouse)
+                                        ->where('status', 'available')
+                                        ->orderBy('id', 'asc')
+                                        ->limit($serialMoveCount)
+                                        ->pluck('id');
+
+                                    if ($serialIds->count() < $serialMoveCount) {
+                                        $fallbackIds = ProductSerial::where('product_id', $productId)
+                                            ->where('status', 'available')
+                                            ->whereNotIn('id', $serialIds)
+                                            ->orderBy('id', 'asc')
+                                            ->limit($serialMoveCount - $serialIds->count())
+                                            ->pluck('id');
+                                        $serialIds = $serialIds->merge($fallbackIds);
+                                    }
                                 }
 
                                 if ($serialIds->isNotEmpty()) {
@@ -325,6 +361,25 @@ class StockTransferController extends Controller
         ]);
     }
 
+    public function getSerialsByWarehouse(Request $request)
+    {
+        $warehouseId = (int) $request->warehouse_id;
+        $productId   = (int) $request->product_id;
+
+        if (! $warehouseId || ! $productId) {
+            return response()->json([]);
+        }
+
+        $serials = ProductSerial::where('product_id', $productId)
+            ->where('warehouse_id', $warehouseId)
+            ->where('status', 'available')
+            ->select('id', 'serial_number', 'cost_price')
+            ->orderBy('serial_number')
+            ->get();
+
+        return response()->json($serials);
+    }
+
     public function getProductsByWarehouse(Request $request)
     {
         $warehouseId = $request->warehouse_id;
@@ -377,9 +432,10 @@ class StockTransferController extends Controller
             if ($avail > 0) {
                 $code = $product->item_code ? " ({$product->item_code})" : '';
                 $products[] = [
-                    'id' => $product->id,
-                    'item_name' => $product->item_name . $code,
+                    'id'            => $product->id,
+                    'item_name'     => $product->item_name . $code,
                     'available_stock' => $avail,
+                    'tracking_type' => $product->tracking_type ?? 'none',
                 ];
             }
         }

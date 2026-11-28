@@ -1,4 +1,4 @@
-<?php
+﻿<?php
 
 use App\Http\Controllers\AccountsHeadController;
 use App\Http\Controllers\BranchController;
@@ -459,6 +459,7 @@ Route::middleware('auth')->group(function () {
     // web.php
     Route::get('/warehouse-stock-quantity', [StockTransferController::class, 'getStockQuantity'])->middleware('permission:stock.transfer.view')->name('warehouse.stock.quantity');
     Route::get('/get-products-by-warehouse', [StockTransferController::class, 'getProductsByWarehouse'])->middleware('permission:stock.transfer.view')->name('get.products.by.warehouse');
+    Route::get('/get-serials-by-warehouse', [StockTransferController::class, 'getSerialsByWarehouse'])->middleware('permission:stock.transfer.view')->name('get.serials.by.warehouse');
 
     // narratiions
     Route::get('/get-customers-by-type', [CustomerController::class, 'getByType'])->middleware('permission:customers.view');
