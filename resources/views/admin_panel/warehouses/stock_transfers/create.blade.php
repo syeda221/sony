@@ -106,6 +106,9 @@
                             </td>
                             <td>
                                 <input type="number" name="quantity[]" class="form-control quantity" min="1" placeholder="Qty">
+                                <div class="serial-qty-hint text-left mt-1" style="display:none;">
+                                    <a href="javascript:void(0)" class="small font-weight-bold text-primary open-serial-link">⬇ Select serials below</a>
+                                </div>
                                 <div class="invalid-feedback stock-error text-left" style="display:none; font-size: 0.85rem;">
                                     Insufficient Stock
                                 </div>
@@ -129,6 +132,9 @@
                         </button>
                     </div>
                     <div class="card-body">
+                        <div class="alert alert-light border py-2 px-3 mb-2 small text-dark">
+                            Tick the serial number(s) you want to transfer, then click <strong>✔ Confirm Selection</strong> — Transfer Qty will fill automatically.
+                        </div>
                         <div class="mb-2" id="serial_search_wrap" style="display:none;">
                             <input type="text" id="serial_search_input" class="form-control form-control-sm" placeholder="🔍 Search serial number...">
                         </div>
@@ -258,7 +264,14 @@ $(document).ready(function() {
         row.data('prev-pid', '');
         row.data('tracking', 'simple');
         row.find('.stock').val('').removeClass('text-danger font-weight-bold');
-        row.find('.quantity').val('').prop('readonly', false).removeAttr('max').removeClass('is-invalid').css('background-color', '');
+        row.find('.quantity')
+            .val('')
+            .prop('readonly', false)
+            .attr('placeholder', 'Qty')
+            .removeAttr('max')
+            .removeClass('is-invalid')
+            .css({ 'background-color': '', 'cursor': '' });
+        row.find('.serial-qty-hint').hide();
         row.find('.stock-error').hide();
         row.find('.serial-row-info').hide();
         row.find('.serial-summary').text('').removeClass('text-success text-danger');
@@ -378,21 +391,27 @@ $(document).ready(function() {
 
     function setupSerialRowUi(row, pid) {
         var qtyInput = row.find('.quantity');
-        qtyInput.prop('readonly', true).css('background-color', '#f8f9fa');
+        qtyInput.prop('readonly', true)
+            .attr('placeholder', 'Select serials ↓')
+            .css('cursor', 'pointer');
 
-        var serials = confirmedSerials[pid] || [];
+        var serials = confirmedSerials[String(pid)] || [];
         row.find('.serial-row-info').show();
+        row.find('.serial-qty-hint').show();
+
         if (serials.length > 0) {
-            qtyInput.val(serials.length);
+            qtyInput.val(serials.length).css('background-color', '#eefaf1');
             var listStr = serials.map(s => s.serial_number).join(', ');
             row.find('.btn-open-serials').text('✏️ Change Serials (' + serials.length + ')');
+            row.find('.open-serial-link').text('✏️ Edit serials (' + serials.length + ')');
             row.find('.serial-summary')
                 .removeClass('text-danger')
                 .addClass('text-success font-weight-bold')
                 .text('Selected: ' + listStr);
         } else {
-            qtyInput.val('');
+            qtyInput.val('').css('background-color', '#fff8db');
             row.find('.btn-open-serials').text('🔢 Select Serials');
+            row.find('.open-serial-link').text('⬇ Select serials below');
             row.find('.serial-summary')
                 .removeClass('text-success font-weight-bold')
                 .addClass('text-danger')
@@ -400,9 +419,7 @@ $(document).ready(function() {
         }
     }
 
-    // Re-open serial picker for any row by clicking "Select / Change Serials"
-    $(document).on('click', '.btn-open-serials', function() {
-        var row         = $(this).closest('tr');
+    function openRowSerialPicker(row) {
         var pid         = row.find('.product-select').val();
         var warehouseId = $('#from_warehouse_id').val();
         if (!pid || !warehouseId) return;
@@ -410,6 +427,18 @@ $(document).ready(function() {
         var productData = availableProducts.find(p => String(p.id) === String(pid));
         var name        = productData ? productData.item_name : row.find('.product-select option:selected').text();
         openSerialPanel(pid, name, warehouseId, row);
+    }
+
+    // Re-open or scroll to serial picker from row button, Qty box, or hint link
+    $(document).on('click', '.btn-open-serials, .open-serial-link', function() {
+        openRowSerialPicker($(this).closest('tr'));
+    });
+
+    $(document).on('click', '.quantity', function() {
+        var row = $(this).closest('tr');
+        if (row.data('tracking') === 'serial') {
+            openRowSerialPicker(row);
+        }
     });
 
     // ─────────────────────────────────────────────────────────────
@@ -427,6 +456,16 @@ $(document).ready(function() {
         $('#serial_empty').hide();
         $('#serial_panel').show();
         updateSerialSelectedCount();
+
+        // Scroll smoothly so the serial checkboxes & Confirm button are immediately visible
+        setTimeout(function() {
+            var $panel = $('#serial_panel');
+            if ($panel.is(':visible') && $panel.offset()) {
+                $('html, body').stop().animate({
+                    scrollTop: Math.max(0, $panel.offset().top - 100)
+                }, 250);
+            }
+        }, 50);
 
         $.ajax({
             url: "{{ route('get.serials.by.warehouse') }}",
@@ -763,6 +802,9 @@ $(document).ready(function() {
                 </td>
                 <td>
                     <input type="number" name="quantity[]" class="form-control quantity" min="1" placeholder="Qty">
+                    <div class="serial-qty-hint text-left mt-1" style="display:none;">
+                        <a href="javascript:void(0)" class="small font-weight-bold text-primary open-serial-link">⬇ Select serials below</a>
+                    </div>
                     <div class="invalid-feedback stock-error text-left" style="display:none; font-size: 0.85rem;">
                         Insufficient Stock
                     </div>
