@@ -466,6 +466,46 @@
         </div>
     </div>
 
+    {{-- Serial Number-wise Profit --}}
+    <div class="card border-0 shadow-sm mb-3 rounded-3 bg-white">
+        <div class="card-header bg-light py-2 px-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <span class="fw-bold text-dark fs-6"><i class="fas fa-barcode me-2 text-primary"></i>Serial Number-wise Profit & Loss</span>
+            <div class="d-flex align-items-center gap-2">
+                <input type="text" id="serialSearchInput" class="form-control form-control-sm" placeholder="Search serial, product, customer..." style="width: 220px; font-size: 12px;">
+                <span class="badge bg-primary text-white small" id="serialCount">0 serials</span>
+            </div>
+        </div>
+        <div class="card-body p-0">
+
+            {{-- DESKTOP TABLE VIEW (d-none d-md-block) --}}
+            <div class="d-none d-md-block">
+                <div class="sale-table-wrap border-0 rounded-0" style="height: auto; max-height: 400px;">
+                    <table class="table table-bordered table-hover align-middle mb-0 report-table" id="serialProfitTableContent">
+                        <thead>
+                            <tr>
+                                <th class="text-center" style="width: 40px;">#</th>
+                                <th>SERIAL NUMBER</th>
+                                <th>PRODUCT</th>
+                                <th>CUSTOMER / INVOICE</th>
+                                <th class="text-end" style="width: 130px;">SALE PRICE</th>
+                                <th class="text-end" style="width: 130px;">COST (COGS)</th>
+                                <th class="text-end" style="width: 140px;">NET PROFIT</th>
+                            </tr>
+                        </thead>
+                        <tbody id="serialProfitBody">
+                            <tr><td colspan="7" class="text-center text-muted py-4 small">Fetch data to see serial number-wise profit</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            {{-- MOBILE CARDS CONTAINER (d-md-none) --}}
+            <div class="d-md-none p-2" id="mobSerialProfitContainer">
+            </div>
+
+        </div>
+    </div>
+
 </div>
 @endsection
 
@@ -665,6 +705,97 @@ $(document).ready(function() {
 
         // Top 10 Customers
         renderTopCustomers(data.top_customers || []);
+
+        // Serial Number-wise Profit
+        allSerialProfits = data.serial_profits || [];
+        renderSerialProfits(allSerialProfits);
+    }
+
+    var allSerialProfits = [];
+
+    function escHtml(str) {
+        return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    $('#serialSearchInput').on('input', function() {
+        var q = ($(this).val() || '').toLowerCase().trim();
+        if (!q) {
+            renderSerialProfits(allSerialProfits);
+            return;
+        }
+        var filtered = allSerialProfits.filter(function(s) {
+            return (s.serial_number || '').toLowerCase().indexOf(q) !== -1 ||
+                   (s.product_name || '').toLowerCase().indexOf(q) !== -1 ||
+                   (s.product_code || '').toLowerCase().indexOf(q) !== -1 ||
+                   (s.customer_name || '').toLowerCase().indexOf(q) !== -1 ||
+                   (s.invoice_no || '').toLowerCase().indexOf(q) !== -1;
+        });
+        renderSerialProfits(filtered);
+    });
+
+    function renderSerialProfits(serials) {
+        var html = '';
+        var mobHtml = '';
+        $('#serialCount').text(serials.length + ' serials');
+
+        if (serials.length === 0) {
+            html = '<tr><td colspan="7" class="text-center text-muted py-4 small">No serialized sales found for this period</td></tr>';
+            $('#serialProfitBody').html(html);
+            $('#mobSerialProfitContainer').html('<div class="text-center text-muted py-3 small">No serial data</div>');
+            return;
+        }
+
+        serials.forEach(function(s, idx) {
+            var profitColor = s.profit >= 0 ? '#059669' : '#dc2626';
+            var profitSign = s.profit < 0 ? '-' : '';
+            var profitBg = s.profit >= 0 ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)';
+
+            html += '<tr>' +
+                '<td class="text-center fw-bold text-muted" style="font-size:12px;">' + (idx + 1) + '</td>' +
+                '<td><span class="badge bg-light text-dark border font-monospace" style="font-size:12px;">' + escHtml(s.serial_number) + '</span></td>' +
+                '<td>' +
+                    '<div class="fw-bold text-dark" style="font-size:13px;">' + escHtml(s.product_name) + '</div>' +
+                    '<div class="text-muted small" style="font-size:10px;">' + escHtml(s.product_code) + '</div>' +
+                '</td>' +
+                '<td>' +
+                    '<div class="fw-semibold text-dark" style="font-size:12.5px;">' + escHtml(s.customer_name) + '</div>' +
+                    '<div class="text-muted small" style="font-size:10px;">' + escHtml(s.invoice_no) + (s.sale_date ? ' &bull; ' + escHtml(s.sale_date) : '') + '</div>' +
+                '</td>' +
+                '<td class="text-end fw-semibold" style="font-size:12px;">Rs ' + fmt(s.revenue) + '</td>' +
+                '<td class="text-end text-muted fw-semibold" style="font-size:12px;">Rs ' + fmt(s.cogs) + '</td>' +
+                '<td class="text-end">' +
+                    '<span class="badge p-1.5 px-2" style="background: ' + profitBg + '; color: ' + profitColor + '; font-size:12px; font-weight:700;">' +
+                        profitSign + 'Rs ' + fmt(Math.abs(s.profit)) +
+                    '</span>' +
+                '</td>' +
+            '</tr>';
+
+            mobHtml += '<div class="mob-card p-2 mb-2">' +
+                '<div class="d-flex justify-content-between align-items-center mb-1">' +
+                    '<div class="d-flex align-items-center gap-1">' +
+                        '<span class="badge bg-light text-muted border" style="font-size:10px;">#' + (idx + 1) + '</span>' +
+                        '<span class="badge bg-light text-dark border font-monospace" style="font-size:11px;">' + escHtml(s.serial_number) + '</span>' +
+                    '</div>' +
+                    '<span class="badge p-1 px-2" style="background:' + profitBg + '; color:' + profitColor + '; font-size:11px; font-weight:700;">' +
+                        profitSign + 'Rs ' + fmt(Math.abs(s.profit)) +
+                    '</span>' +
+                '</div>' +
+                '<div class="fw-bold text-dark" style="font-size:12px;">' + escHtml(s.product_name) + '</div>' +
+                '<div class="text-muted" style="font-size:10.5px;">' + escHtml(s.customer_name) + ' &bull; ' + escHtml(s.invoice_no) + '</div>' +
+                '<div class="d-flex justify-content-between text-muted mt-1" style="font-size:11px;">' +
+                    '<span>Sale: Rs ' + fmt(s.revenue) + '</span>' +
+                    '<span>Cost: Rs ' + fmt(s.cogs) + '</span>' +
+                '</div>' +
+            '</div>';
+        });
+
+        $('#serialProfitBody').html(html);
+        $('#mobSerialProfitContainer').html(mobHtml);
     }
 
     function renderTopCustomers(customers) {

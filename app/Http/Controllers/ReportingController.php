@@ -2495,6 +2495,129 @@ class ReportingController extends Controller
         });
         $topCustomers = array_slice($customerProfits, 0, 10);
 
+        // 4B. Serial Number-wise Profit
+        $serialProfits = [];
+        if ($hasSerialCol) {
+            $serialSaleQuery = DB::table('sale_items')
+                ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
+                ->leftJoin('products', 'products.id', '=', 'sale_items.product_id')
+                ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
+                ->whereNotNull('sale_items.serials')
+                ->where('sale_items.serials', '!=', '')
+                ->where('sale_items.serials', '!=', '[]');
+
+            if ($start && $end) {
+                $serialSaleQuery->whereBetween('sales.created_at', [$start, $end]);
+            }
+            if ($productId && $productId !== 'all') {
+                $serialSaleQuery->where('sale_items.product_id', $productId);
+            }
+            if ($categoryId && $categoryId !== 'all') {
+                $serialSaleQuery->where('sale_items.category_id', $categoryId);
+            }
+            if ($customerId && $customerId !== 'all') {
+                $serialSaleQuery->where('sales.customer_id', $customerId);
+            }
+
+            $serialSaleItems = $serialSaleQuery->select([
+                'sale_items.id as sale_item_id',
+                'sale_items.product_id',
+                'sale_items.is_manual',
+                'sale_items.total_pieces',
+                'sale_items.total',
+                'sale_items.serials',
+                $hasSalePurchPriceCol ? 'sale_items.purchase_price' : DB::raw('NULL as purchase_price'),
+                $hasBatchCol ? 'sale_items.batch_id' : DB::raw('NULL as batch_id'),
+                'sales.id as sale_id',
+                'sales.invoice_no',
+                'sales.created_at as sale_date',
+                'sales.total_extradiscount',
+                'sales.total_bill_amount',
+                DB::raw('COALESCE(products.item_name, sale_items.product_name, "Unknown Product") as product_name'),
+                'products.item_code as product_code',
+                'customers.customer_name',
+            ])->orderByDesc('sales.created_at')->get();
+
+            $allSerialNumbers = [];
+            foreach ($serialSaleItems as $sItem) {
+                $decoded = is_array($sItem->serials) ? $sItem->serials : json_decode($sItem->serials, true);
+                if (is_array($decoded)) {
+                    foreach ($decoded as $sn) {
+                        $sn = trim((string) $sn);
+                        if ($sn !== '') {
+                            $allSerialNumbers[] = $sn;
+                        }
+                    }
+                }
+            }
+            $allSerialNumbers = array_values(array_unique($allSerialNumbers));
+
+            $serialCostMap = [];
+            if ($hasProductSerialsTable && count($allSerialNumbers) > 0) {
+                $psRows = DB::table('product_serials')
+                    ->whereIn('serial_number', $allSerialNumbers)
+                    ->select('product_id', 'serial_number', 'cost_price')
+                    ->get();
+                foreach ($psRows as $ps) {
+                    $serialCostMap[$ps->product_id . '||' . $ps->serial_number] = $ps->cost_price !== null ? (float) $ps->cost_price : null;
+                }
+            }
+
+            foreach ($serialSaleItems as $sItem) {
+                $itSerials = is_array($sItem->serials) ? $sItem->serials : json_decode($sItem->serials, true);
+                if (!is_array($itSerials) || count($itSerials) === 0) {
+                    continue;
+                }
+                $cleanSerials = array_values(array_filter(array_map(function ($s) {
+                    return trim((string) $s);
+                }, $itSerials)));
+                if (count($cleanSerials) === 0) {
+                    continue;
+                }
+
+                $itemNet = (float) $sItem->total;
+                if ((float) $sItem->total_bill_amount > 0 && (float) $sItem->total_extradiscount > 0) {
+                    $proportion = $itemNet / (float) $sItem->total_bill_amount;
+                    $itemNet -= ((float) $sItem->total_extradiscount * $proportion);
+                }
+
+                $revenuePerSerial = $itemNet / count($cleanSerials);
+
+                $fallbackUnitCost = 0;
+                if ($sItem->is_manual) {
+                    $fallbackUnitCost = (float) ($sItem->purchase_price ?? 0);
+                } else {
+                    $fallbackUnitCost = (float) ($sItem->purchase_price ?? 0);
+                    if ($fallbackUnitCost <= 0 && !empty($sItem->batch_id) && $hasProductBatchesTable) {
+                        $fallbackUnitCost = (float) (DB::table('product_batches')->where('id', $sItem->batch_id)->value('cost_price') ?? 0);
+                    }
+                    if ($fallbackUnitCost <= 0) {
+                        $fallbackUnitCost = (float) ($avgPriceMap[$sItem->product_id] ?? 0);
+                    }
+                }
+
+                foreach ($cleanSerials as $sn) {
+                    $key = $sItem->product_id . '||' . $sn;
+                    $serialCost = $serialCostMap[$key] ?? null;
+                    $unitCost = ($serialCost !== null && $serialCost > 0) ? $serialCost : $fallbackUnitCost;
+                    $profit = $revenuePerSerial - $unitCost;
+
+                    $serialProfits[] = [
+                        'serial_number' => $sn,
+                        'product_id'    => $sItem->product_id,
+                        'product_name'  => $sItem->product_name ?: 'Unknown Product',
+                        'product_code'  => $sItem->product_code ?: ($sItem->is_manual ? 'MANUAL' : '-'),
+                        'customer_name' => $sItem->customer_name ?: 'Walk-in Customer',
+                        'invoice_no'    => $sItem->invoice_no ?: ('#' . $sItem->sale_id),
+                        'sale_date'     => $sItem->sale_date ? substr($sItem->sale_date, 0, 10) : '',
+                        'revenue'       => round($revenuePerSerial, 2),
+                        'cogs'          => round($unitCost, 2),
+                        'profit'        => round($profit, 2),
+                    ];
+                }
+            }
+        }
+
         // 5. Total Discounts and Gross Sales Calculation (Overall discount + Line items + Web)
         $salesDiscountQuery = DB::table('sales');
         if ($start && $end) {
@@ -2590,7 +2713,8 @@ class ReportingController extends Controller
             'total_expenses'             => round($totalExpenses, 2),
             'sales_officer_commission'   => round($totalSalesOfficerCommission, 2),
             'net_profit'                 => round($netProfit, 2),
-            'top_customers'              => $topCustomers
+            'top_customers'              => $topCustomers,
+            'serial_profits'             => $serialProfits
         ]);
         } catch (\Throwable $e) {
             \Log::error('fetchProfitLoss error: ' . $e->getMessage() . ' on line ' . $e->getLine() . ' in ' . $e->getFile(), [
@@ -2613,7 +2737,8 @@ class ReportingController extends Controller
                 'total_expenses' => 0,
                 'sales_officer_commission' => 0,
                 'net_profit' => 0,
-                'top_customers' => []
+                'top_customers' => [],
+                'serial_profits' => []
             ], 500);
         }
     }

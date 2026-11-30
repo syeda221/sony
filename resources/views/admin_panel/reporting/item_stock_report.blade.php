@@ -413,6 +413,69 @@
     </div>
 </div>
 
+{{-- =======================================================================
+     REMAINING SERIAL NUMBERS MODAL
+======================================================================== --}}
+<div class="modal fade" id="productRemainingSerialsModal" tabindex="-1" aria-labelledby="productRemainingSerialsModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-centered">
+        <div class="modal-content border-0 shadow-lg" style="border-radius:14px; overflow:hidden;">
+
+            <div class="modal-header border-bottom bg-white px-4 py-3">
+                <div class="d-flex flex-column gap-1 w-100 me-3">
+                    <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+                        <h5 class="modal-title fw-bold text-dark mb-0" id="productRemainingSerialsModalLabel">
+                            <i class="fas fa-barcode text-success me-2"></i>Remaining Serial Numbers
+                        </h5>
+                        <small class="text-muted">Only available / remaining serial numbers currently in stock</small>
+                    </div>
+                    <div id="remainingSerialsBadges" class="d-flex align-items-center gap-2 flex-wrap"></div>
+                </div>
+                <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+                    <span aria-hidden="true">&times;</span>
+                </button>
+            </div>
+
+            <div class="modal-body p-0" style="max-height:500px; overflow-y:auto; background:#f8fafc;">
+                <div class="p-3 bg-white border-bottom d-flex align-items-center justify-content-between gap-2 flex-wrap">
+                    <div class="input-group input-group-sm" style="max-width: 360px;">
+                        <span class="input-group-text bg-light border-end-0"><i class="fas fa-search text-muted"></i></span>
+                        <input type="text" id="searchRemainingSerialsInput" class="form-control border-start-0" placeholder="Search serial number, warehouse or batch...">
+                    </div>
+                    <span class="text-muted small" id="remainingSerialsCountHelper"></span>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0" style="font-size:.82rem;">
+                        <thead class="table-light">
+                            <tr>
+                                <th class="ps-4" style="width:50px;">#</th>
+                                <th>Serial Number</th>
+                                <th>Product / Variant</th>
+                                <th>Warehouse</th>
+                                <th>Batch No</th>
+                                <th>Expiry</th>
+                                <th>Cost Price</th>
+                                <th class="text-center">Status</th>
+                                <th>Added Date</th>
+                            </tr>
+                        </thead>
+                        <tbody id="remainingSerialsTableBody">
+                            <tr><td colspan="9" class="text-center py-4 text-muted">Loading...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="modal-footer bg-white py-2 px-4 border-top d-flex align-items-center justify-content-between">
+                <div class="text-muted small">
+                    <i class="fas fa-info-circle me-1 text-success"></i> Showing only serial numbers with <strong>Available</strong> status.
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm px-4 fw-bold" data-dismiss="modal">Close</button>
+            </div>
+
+        </div>
+    </div>
+</div>
+
 @endsection
 
 @section('js')
@@ -454,6 +517,99 @@ $(document).ready(function() {
         } else {
             $('#serialsCountHelper').text('');
         }
+    });
+
+    // Real-time Remaining Serials Search Filter
+    $(document).on('keyup', '#searchRemainingSerialsInput', function () {
+        let query = $(this).val().toLowerCase().trim();
+        let rows = $('#remainingSerialsTableBody tr[data-serial-row="1"]');
+        let matched = 0;
+        rows.each(function () {
+            let text = $(this).text().toLowerCase();
+            if (text.indexOf(query) > -1) {
+                $(this).show();
+                matched++;
+            } else {
+                $(this).hide();
+            }
+        });
+        if (query.length > 0) {
+            $('#remainingSerialsCountHelper').text(`Showing ${matched} of ${rows.length} remaining serials`);
+        } else {
+            $('#remainingSerialsCountHelper').text('');
+        }
+    });
+
+    // View Remaining Serial Numbers Modal
+    $(document).on('click', '.view-serials-btn', function () {
+        let productId = $(this).data('id');
+        let productName = $(this).data('name');
+
+        $('#productRemainingSerialsModalLabel').html('<i class="fas fa-barcode text-success me-2"></i>Remaining Serials: ' + $('<div>').text(productName).html());
+        $('#searchRemainingSerialsInput').val('');
+        $('#remainingSerialsCountHelper').text('');
+        $('#remainingSerialsBadges').html('');
+        $('#remainingSerialsTableBody').html('<tr><td colspan="9" class="text-center py-4 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Loading remaining serial numbers...</td></tr>');
+
+        $('#productRemainingSerialsModal').modal('show');
+
+        $.ajax({
+            url: "/report/item-stock-history/" + productId,
+            type: "GET",
+            success: function (res) {
+                if (!res.success) {
+                    $('#remainingSerialsTableBody').html('<tr><td colspan="9" class="text-center py-4 text-danger">Could not fetch serial numbers.</td></tr>');
+                    return;
+                }
+
+                let allSerials = res.serials || [];
+                let remainingSerials = allSerials.filter(function (s) {
+                    return s.status === 'available';
+                });
+
+                let availableSerialsCount = remainingSerials.length;
+                let nonSerialStock = res.non_serial_stock !== undefined ? res.non_serial_stock : Math.max(0, (res.total_stock || 0) - availableSerialsCount);
+
+                $('#remainingSerialsBadges').html(`
+                    <span class="badge bg-light text-dark border px-2 py-1"><i class="fas fa-barcode text-primary me-1"></i>Code: ${res.item_code || '-'}</span>
+                    <span class="badge bg-primary text-white px-2 py-1"><i class="fas fa-cubes me-1"></i>Total Remaining Stock: ${(res.total_stock || 0).toLocaleString()} ${res.unit_name || ''}</span>
+                    <span class="badge bg-success text-white px-2 py-1"><i class="fas fa-check-circle me-1"></i>Remaining Serials: ${availableSerialsCount.toLocaleString()}</span>
+                    <span class="badge bg-warning text-dark border px-2 py-1"><i class="fas fa-box-open me-1"></i>Without Serial: ${nonSerialStock.toLocaleString()}</span>
+                `);
+
+                let tbody = $('#remainingSerialsTableBody');
+                tbody.empty();
+
+                if (remainingSerials.length > 0) {
+                    $.each(remainingSerials, function (i, s) {
+                        let variantLabel = (s.variant_key && s.variant_key !== '-') ? ` <span class="badge bg-light text-secondary border ms-1">${$('<div>').text(s.variant_key).html()}</span>` : '';
+                        let safeSn = $('<div>').text(s.serial_number).html();
+                        let safeProd = $('<div>').text(productName).html();
+                        let safeWh = $('<div>').text(s.warehouse_name || 'Main Stock').html();
+                        let safeBatch = $('<div>').text(s.batch_no || '-').html();
+
+                        tbody.append(`
+                            <tr data-serial-row="1">
+                                <td class="ps-4 text-muted" style="font-size:.75rem;">${i + 1}</td>
+                                <td><code class="fw-bold text-success px-2 py-1 bg-light border rounded" style="font-size:.84rem;">${safeSn}</code></td>
+                                <td class="fw-semibold text-dark">${safeProd}${variantLabel}</td>
+                                <td class="fw-semibold text-secondary">${safeWh}</td>
+                                <td><span class="badge bg-light text-dark border">${safeBatch}</span></td>
+                                <td><span class="badge bg-warning text-dark border">${s.expiry_date || '-'}</span></td>
+                                <td class="fw-bold text-dark">Rs ${(parseFloat(s.cost_price) || 0).toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
+                                <td class="text-center"><span class="badge bg-success px-2 py-1"><i class="fas fa-check-circle me-1"></i> Remaining</span></td>
+                                <td class="text-muted" style="font-size:.78rem;">${s.created_at || '-'}</td>
+                            </tr>
+                        `);
+                    });
+                } else {
+                    tbody.html('<tr><td colspan="9" class="text-center py-4 text-muted"><i class="fas fa-info-circle me-1"></i> No remaining serial numbers in stock for this product.</td></tr>');
+                }
+            },
+            error: function () {
+                $('#remainingSerialsTableBody').html('<tr><td colspan="9" class="text-center py-4 text-danger">Error fetching serial numbers.</td></tr>');
+            }
+        });
     });
 
     // Select2 Product Search
@@ -611,7 +767,7 @@ $(document).ready(function() {
                     <th class="text-end" style="width:110px;">Avg Cost (Rs)</th>
                     <th class="text-end" style="width:130px;">Stock Value (Rs)</th>
                     <th class="text-center" style="width:100px;">Status</th>
-                    <th class="text-center" style="width:80px;">History</th>
+                    <th class="text-center" style="width:105px;">History</th>
                 </tr>
             `);
         } else {
@@ -629,7 +785,7 @@ $(document).ready(function() {
                     <th class="text-center" style="background:#fffbeb !important; color:#b45309 !important;">Adjustments (+/-)</th>
                     <th class="text-end fw-bold" style="background:#eef2ff !important; color:#4f46e5 !important;">Closing Stock</th>
                     <th class="text-end">Stock Value (Rs)</th>
-                    <th class="text-center" style="width:70px;">History</th>
+                    <th class="text-center" style="width:105px;">History</th>
                 </tr>
             `);
         }
@@ -652,9 +808,14 @@ $(document).ready(function() {
             totalValue += parseFloat(row.stock_value) || 0;
 
             let historyBtn = `
-                <button type="button" class="btn btn-outline-primary btn-sm view-history-btn" data-id="${row.id}" data-name="${row.item_name}" style="padding:2px 7px; font-size:.75rem;" title="View Serial, Batch & Movement History">
-                    <i class="fas fa-history"></i>
-                </button>
+                <div class="d-inline-flex align-items-center gap-1">
+                    <button type="button" class="btn btn-outline-success btn-sm view-serials-btn" data-id="${row.id}" data-name="${row.item_name}" style="padding:2px 7px; font-size:.75rem;" title="View Remaining Serial Numbers">
+                        <i class="fas fa-barcode"></i>
+                    </button>
+                    <button type="button" class="btn btn-outline-primary btn-sm view-history-btn" data-id="${row.id}" data-name="${row.item_name}" style="padding:2px 7px; font-size:.75rem;" title="View Serial, Batch & Movement History">
+                        <i class="fas fa-history"></i>
+                    </button>
+                </div>
             `;
 
             if (mode === 'summary') {
