@@ -444,13 +444,17 @@
                         <table class="bs-table">
                             <tbody>
                                 <tr id="rowFixedAssets" class="drilldown-row" title="Click to view Chart of Accounts">
-                                    <td class="bs-sub-row text-muted" style="font-size: 11px;">
+                                    <td class="bs-sub-row text-dark fw-semibold" style="font-size: 12px;">
                                         <i class="fas fa-building text-secondary me-2"></i>Property, Plant & Equipment
                                         <span class="drilldown-badge"><i class="fa-solid fa-sitemap me-1"></i>Accounts</span>
                                         <i class="fa-solid fa-arrow-up-right-from-square drilldown-icon"></i>
                                     </td>
-                                    <td class="bs-amount text-muted">Rs 0.00</td>
+                                    <td class="bs-amount text-dark fw-semibold" id="lblFixedAssetsPPE">Rs 0.00</td>
                                 </tr>
+                            </tbody>
+                            <tbody id="fixedAssetRows">
+                            </tbody>
+                            <tbody>
                                 <tr class="bs-subtotal-row">
                                     <td class="fw-bold text-dark">Total Fixed Assets</td>
                                     <td class="bs-amount text-secondary" id="lblFixedAssetsTotal">Rs 0.00</td>
@@ -626,6 +630,24 @@
                 }
 
                 $("#lblCurrentAssetsTotal").text(fmt(currentAssetsTotal));
+                $("#lblFixedAssetsPPE").text(fmt(fixedAssetsTotal));
+
+                let fixedHtml = '';
+                if (res.assets && res.assets.fixed_assets && res.assets.fixed_assets.length > 0) {
+                    res.assets.fixed_assets.forEach(a => {
+                        let url = a.ledger_url || '';
+                        fixedHtml += `<tr class="drilldown-row" data-url="${url}" title="Click to view Account Ledger">
+                            <td class="bs-sub-row ps-4 text-muted" style="font-size: 11px;">
+                                <i class="fa-solid fa-turn-up fa-rotate-90 text-secondary me-2"></i>${a.name}
+                                <span class="drilldown-badge"><i class="fa-solid fa-book-open me-1"></i>Ledger</span>
+                                <i class="fa-solid fa-arrow-up-right-from-square drilldown-icon"></i>
+                            </td>
+                            <td class="bs-amount text-secondary" style="font-size: 11px;">${fmt(a.balance)}</td>
+                        </tr>`;
+                    });
+                }
+                $("#fixedAssetRows").html(fixedHtml);
+
                 $("#lblFixedAssetsTotal").text(fmt(fixedAssetsTotal));
                 $("#lblAssetsGrandTotal").text(fmt(assetsTotal));
 

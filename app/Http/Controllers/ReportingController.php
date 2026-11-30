@@ -3807,12 +3807,14 @@ class ReportingController extends Controller
                   ->whereRaw("LOWER(accounts.title) NOT LIKE '%discount%'")
                   ->whereRaw("LOWER(accounts.title) NOT LIKE '%freight%'");
             })
-            ->select('accounts.*')
+            ->select('accounts.*', 'account_heads.name as head_name', 'account_heads.type as head_type')
             ->orderBy('accounts.id', 'asc')
             ->get();
 
         $cashAccounts = [];
         $totalCashBank = 0;
+        $fixedAssetAccounts = [];
+        $fixedAssetsTotal = 0;
 
         foreach ($assetAccounts as $acc) {
             // Include all journal entries up to the end of the selected day
@@ -3834,20 +3836,44 @@ class ReportingController extends Controller
                 // Live current balance from AccountsHeadController@showLedger
                 $liveDebits = (float) DB::table('journal_entries')->where('account_id', $acc->id)->sum('debit');
                 $liveCredits = (float) DB::table('journal_entries')->where('account_id', $acc->id)->sum('credit');
-                $liveCalculated = (float)($acc->opening_balance ?? 0) + $liveDebits - $liveCredits;
-                $computed_balance = $liveCalculated;
+                if ($liveDebits == 0 && $liveCredits == 0) {
+                    $computed_balance = (float) $acc->current_balance;
+                } else {
+                    $computed_balance = (float)($acc->opening_balance ?? 0) + $liveDebits - $liveCredits;
+                }
             } elseif ($balance == 0 && (float)$acc->current_balance != 0) {
                 $computed_balance = (float)$acc->current_balance;
             }
 
-            $cashAccounts[] = [
+            $accountRow = [
                 'id'           => $acc->id,
                 'name'         => $acc->title,
                 'code'         => $acc->account_code ?? '',
-                'balance'      => $computed_balance,
+                'balance'      => round($computed_balance, 2),
                 'ledger_url'   => route('accounts.ledger', ['id' => $acc->id]),
             ];
-            $totalCashBank += $computed_balance;
+
+            $headNameLower = strtolower(trim($acc->head_name ?? ''));
+            $headTypeLower = strtolower(trim($acc->head_type ?? ''));
+            $isFixedAsset = (
+                in_array($headNameLower, ['assets', 'asset', 'fixed assets', 'fixed asset', 'property, plant & equipment', 'property & equipment', 'ppe'])
+                || $headTypeLower === 'fixed asset'
+                || (
+                    (str_contains($headNameLower, 'fixed') || str_contains($headNameLower, 'property') || str_contains($headNameLower, 'equipment') || str_contains($headNameLower, 'machinery') || str_contains($headNameLower, 'furniture') || str_contains($headNameLower, 'vehicle') || str_contains($headNameLower, 'building') || str_contains($headNameLower, 'land'))
+                    && !str_contains($headNameLower, 'current')
+                    && !str_contains($headNameLower, 'cash')
+                    && !str_contains($headNameLower, 'bank')
+                    && !str_contains($headNameLower, 'cheque')
+                )
+            );
+
+            if ($isFixedAsset) {
+                $fixedAssetAccounts[] = $accountRow;
+                $fixedAssetsTotal += $computed_balance;
+            } else {
+                $cashAccounts[] = $accountRow;
+                $totalCashBank += $computed_balance;
+            }
         }
 
         // Fetch all customers & vendors to calculate net receivables & payables
@@ -3935,8 +3961,8 @@ class ReportingController extends Controller
         $schemeDiscountReceivable = round(max(0, $schemeDiscountReceivable), 2);
 
         $currentAssetsTotal = round($totalCashBank + $totalReceivables + $schemeDiscountReceivable + $totalInventory, 2);
-        $fixedAssetsTotal = 0; // Fixed assets head
-        $totalAssets = $currentAssetsTotal + $fixedAssetsTotal;
+        $fixedAssetsTotal = round($fixedAssetsTotal, 2);
+        $totalAssets = round($currentAssetsTotal + $fixedAssetsTotal, 2);
 
         // 3. Owner's Equity — Accounting correct:
         //    Retained Earnings = Net Profit from P&L (Sales - COGS - Expenses) since inception
@@ -4002,6 +4028,7 @@ class ReportingController extends Controller
                 'scheme_discount_receivable' => $schemeDiscountReceivable,
                 'inventory'                  => $totalInventory,
                 'current_total'              => $currentAssetsTotal,
+                'fixed_assets'               => $fixedAssetAccounts,
                 'fixed_total'                => $fixedAssetsTotal,
                 'total'                      => $totalAssets,
             ],
