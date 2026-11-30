@@ -1233,9 +1233,10 @@ class ReportingController extends Controller
             // Fetch all approved purchases for this product to map exact serial & batch purchase costs
             $pItemsAll = DB::table('purchase_items as pi')
                 ->join('purchases as p', 'p.id', '=', 'pi.purchase_id')
+                ->leftJoin('vendors as v', 'v.id', '=', 'p.vendor_id')
                 ->where('pi.product_id', $productId)
                 ->whereIn('p.status_purchase', ['approved', 'Returned', 'Partial'])
-                ->select('pi.*', 'p.invoice_no', 'p.purchase_date')
+                ->select('pi.*', 'p.invoice_no', 'p.purchase_date', 'v.name as vendor_name')
                 ->orderBy('pi.id', 'asc')
                 ->get();
 
@@ -1243,6 +1244,7 @@ class ReportingController extends Controller
             $totalPurchAmount = 0;
             $serialCostMap = [];
             $serialInvoiceMap = [];
+            $serialVendorMap = [];
             $batchCostMap = [];
 
             foreach ($pItemsAll as $pi) {
@@ -1292,6 +1294,7 @@ class ReportingController extends Controller
                         if ($cleanSn !== '') {
                             $serialCostMap[$cleanSn] = $lineUnitCost;
                             $serialInvoiceMap[$cleanSn] = $pi->invoice_no ?? null;
+                            $serialVendorMap[$cleanSn] = $pi->vendor_name ?? null;
                         }
                     }
                 }
@@ -1473,7 +1476,7 @@ class ReportingController extends Controller
                         )
                         ->orderBy('s.created_at', 'desc')
                         ->get()
-                        ->map(function ($s) use ($productId, $serialCostMap, $serialInvoiceMap, $productAvgPurchCost, $productPurchPrice) {
+                        ->map(function ($s) use ($productId, $serialCostMap, $serialInvoiceMap, $serialVendorMap, $productAvgPurchCost, $productPurchPrice) {
                             $expDate = $s->expiry_date ?? null;
                             if (empty($expDate) && !empty($s->batch_no)) {
                                 $saleExp = DB::table('sale_items')
@@ -1487,6 +1490,7 @@ class ReportingController extends Controller
                             $cleanSn = trim((string)($s->serial_number ?? ''));
                             $cost = null;
                             $invNo = null;
+                            $vendorName = $cleanSn !== '' ? ($serialVendorMap[$cleanSn] ?? null) : null;
 
                             // 1. Exact match from purchase invoices
                             $hasExactSerialCost = $cleanSn !== '' && isset($serialCostMap[$cleanSn]);
@@ -1525,6 +1529,7 @@ class ReportingController extends Controller
                                 'batch_no'       => $s->batch_no ?? '-',
                                 'variant_key'    => $s->variant_key ?? '-',
                                 'warehouse_name' => $s->warehouse_name ?? 'Main Stock',
+                                'vendor_name'    => $vendorName ?: '-',
                                 'status'         => strtolower($s->status ?? 'available'),
                                 'cost_price'     => (float) $cost,
                                 'expiry_date'    => !empty($expDate) ? date('d M Y', strtotime($expDate)) : '-',
@@ -3994,7 +3999,7 @@ class ReportingController extends Controller
             $capBal = DB::table('journal_entries')
                 ->where('account_id', $capAcc->id)
                 ->whereDate('entry_date', '<=', $dateOnly)
-                ->selectRaw('COALESCE(SUM(credit) - SUM(debit), 0) as total')
+                ->selectRaw('COALESCE(SUM(debit) - SUM(credit), 0) as total')
                 ->value('total') ?? 0;
             $capComputed = (float)$capAcc->opening_balance + (float)$capBal;
             $capitalAccountBalance += $capComputed;

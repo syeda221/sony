@@ -2598,8 +2598,8 @@ class VoucherController extends Controller
             $date = $request->transfer_date;
             $remarks = $request->remarks;
 
-            $fromAccount = Account::find($request->from_account_id);
-            $toAccount   = Account::find($request->to_account_id);
+            $fromAccount = Account::with('head')->find($request->from_account_id);
+            $toAccount   = Account::with('head')->find($request->to_account_id);
 
             $fromName = $fromAccount ? $fromAccount->title : 'Account #' . $request->from_account_id;
             $toName   = $toAccount ? $toAccount->title : 'Account #' . $request->to_account_id;
@@ -2742,11 +2742,23 @@ class VoucherController extends Controller
         $excludedTitles = ['Accounts Receivable', 'Accounts Payable', 'Sales Revenue', 'Purchase Expense'];
 
         $accounts = DB::table('accounts')
-            ->where('status', 1)
-            ->whereNotIn('account_code', $excludedCodes)
-            ->whereNotIn('title', $excludedTitles)
-            ->orderBy('title')
+            ->leftJoin('account_heads', 'account_heads.id', '=', 'accounts.head_id')
+            ->where('accounts.status', 1)
+            ->where(function ($q) use ($excludedCodes) {
+                $q->whereNull('accounts.account_code')
+                  ->orWhereNotIn('accounts.account_code', $excludedCodes);
+            })
+            ->whereNotIn('accounts.title', $excludedTitles)
+            ->select('accounts.*', 'account_heads.name as head_name')
+            ->orderBy('accounts.title')
             ->get();
+
+        $cashBankAccounts = Account::with('head')
+            ->where('status', 1)
+            ->orderBy('title')
+            ->get()
+            ->filter(fn (Account $acc) => $acc->isCashBankAccount())
+            ->values();
 
         $customers = DB::table('customers')
             ->select('id', 'customer_name', 'mobile', 'opening_balance')
@@ -2781,6 +2793,7 @@ class VoucherController extends Controller
 
         return view('admin_panel.vochers.unified_create', compact(
             'accounts',
+            'cashBankAccounts',
             'customers',
             'vendors',
             'expenseCategories',

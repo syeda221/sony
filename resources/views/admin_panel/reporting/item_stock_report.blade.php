@@ -439,7 +439,7 @@
                 <div class="p-3 bg-white border-bottom d-flex align-items-center justify-content-between gap-2 flex-wrap">
                     <div class="input-group input-group-sm" style="max-width: 360px;">
                         <span class="input-group-text bg-light border-end-0"><i class="fas fa-search text-muted"></i></span>
-                        <input type="text" id="searchRemainingSerialsInput" class="form-control border-start-0" placeholder="Search serial number, warehouse or batch...">
+                        <input type="text" id="searchRemainingSerialsInput" class="form-control border-start-0" placeholder="Search serial number, vendor, warehouse or batch...">
                     </div>
                     <span class="text-muted small" id="remainingSerialsCountHelper"></span>
                 </div>
@@ -450,6 +450,7 @@
                                 <th class="ps-4" style="width:50px;">#</th>
                                 <th>Serial Number</th>
                                 <th>Product / Variant</th>
+                                <th>Vendor</th>
                                 <th>Warehouse</th>
                                 <th>Batch No</th>
                                 <th>Expiry</th>
@@ -459,7 +460,7 @@
                             </tr>
                         </thead>
                         <tbody id="remainingSerialsTableBody">
-                            <tr><td colspan="9" class="text-center py-4 text-muted">Loading...</td></tr>
+                            <tr><td colspan="10" class="text-center py-4 text-muted">Loading...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -549,7 +550,7 @@ $(document).ready(function() {
         $('#searchRemainingSerialsInput').val('');
         $('#remainingSerialsCountHelper').text('');
         $('#remainingSerialsBadges').html('');
-        $('#remainingSerialsTableBody').html('<tr><td colspan="9" class="text-center py-4 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Loading remaining serial numbers...</td></tr>');
+        $('#remainingSerialsTableBody').html('<tr><td colspan="10" class="text-center py-4 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Loading remaining serial numbers...</td></tr>');
 
         $('#productRemainingSerialsModal').modal('show');
 
@@ -558,7 +559,7 @@ $(document).ready(function() {
             type: "GET",
             success: function (res) {
                 if (!res.success) {
-                    $('#remainingSerialsTableBody').html('<tr><td colspan="9" class="text-center py-4 text-danger">Could not fetch serial numbers.</td></tr>');
+                    $('#remainingSerialsTableBody').html('<tr><td colspan="10" class="text-center py-4 text-danger">Could not fetch serial numbers.</td></tr>');
                     return;
                 }
 
@@ -585,6 +586,7 @@ $(document).ready(function() {
                         let variantLabel = (s.variant_key && s.variant_key !== '-') ? ` <span class="badge bg-light text-secondary border ms-1">${$('<div>').text(s.variant_key).html()}</span>` : '';
                         let safeSn = $('<div>').text(s.serial_number).html();
                         let safeProd = $('<div>').text(productName).html();
+                        let safeVendor = $('<div>').text(s.vendor_name || '-').html();
                         let safeWh = $('<div>').text(s.warehouse_name || 'Main Stock').html();
                         let safeBatch = $('<div>').text(s.batch_no || '-').html();
 
@@ -593,6 +595,7 @@ $(document).ready(function() {
                                 <td class="ps-4 text-muted" style="font-size:.75rem;">${i + 1}</td>
                                 <td><code class="fw-bold text-success px-2 py-1 bg-light border rounded" style="font-size:.84rem;">${safeSn}</code></td>
                                 <td class="fw-semibold text-dark">${safeProd}${variantLabel}</td>
+                                <td class="fw-semibold text-primary">${safeVendor}</td>
                                 <td class="fw-semibold text-secondary">${safeWh}</td>
                                 <td><span class="badge bg-light text-dark border">${safeBatch}</span></td>
                                 <td><span class="badge bg-warning text-dark border">${s.expiry_date || '-'}</span></td>
@@ -603,11 +606,11 @@ $(document).ready(function() {
                         `);
                     });
                 } else {
-                    tbody.html('<tr><td colspan="9" class="text-center py-4 text-muted"><i class="fas fa-info-circle me-1"></i> No remaining serial numbers in stock for this product.</td></tr>');
+                    tbody.html('<tr><td colspan="10" class="text-center py-4 text-muted"><i class="fas fa-info-circle me-1"></i> No remaining serial numbers in stock for this product.</td></tr>');
                 }
             },
             error: function () {
-                $('#remainingSerialsTableBody').html('<tr><td colspan="9" class="text-center py-4 text-danger">Error fetching serial numbers.</td></tr>');
+                $('#remainingSerialsTableBody').html('<tr><td colspan="10" class="text-center py-4 text-danger">Error fetching serial numbers.</td></tr>');
             }
         });
     });

@@ -57,13 +57,19 @@
                         </div>
                         <div class="text-end">
                             @php
-                                $displayBal = (float) $account->current_balance;
-                                $isDr = $displayBal > 0;
-                                $isCr = $displayBal < 0;
+                                $isCrNormal = $isCreditNormal ?? $account->isCreditNormal();
+                                $displayBal = isset($displayBalance) ? (float) $displayBalance : (float) $account->current_balance;
+                                if ($isCrNormal) {
+                                    $isPositive = $displayBal >= 0;
+                                    $balSide = $displayBal > 0 ? 'Cr' : ($displayBal < 0 ? 'Dr' : '');
+                                } else {
+                                    $isPositive = $displayBal >= 0;
+                                    $balSide = $displayBal > 0 ? 'Dr' : ($displayBal < 0 ? 'Cr' : '');
+                                }
                             @endphp
-                            <h3 class="{{ $isDr ? 'balance-positive' : ($isCr ? 'balance-negative' : 'text-dark') }}">
+                            <h3 class="{{ $displayBal > 0 ? 'balance-positive' : ($displayBal < 0 ? 'balance-negative' : 'text-dark') }}">
                                 {{ number_format(abs($displayBal), 2) }}
-                                <small class="fs-6 text-muted">{{ $isDr ? 'Dr' : ($isCr ? 'Cr' : '') }}</small>
+                                <small class="fs-6 text-muted">{{ $balSide }}</small>
                             </h3>
                             <div class="d-flex align-items-center justify-content-end gap-2 mt-1">
                                 <span class="badge bg-secondary">Current Balance</span>
@@ -127,7 +133,9 @@
                                         @php
                                             $debit = $entry->debit ?? 0;
                                             $credit = $entry->credit ?? 0;
-                                            $runningBalance = $runningBalance + $debit - $credit;
+                                            $runningBalance = $isCrNormal
+                                                ? ($runningBalance + $credit - $debit)
+                                                : ($runningBalance + $debit - $credit);
 
                                             $voucherNo = '-';
                                             if ($entry->source && $entry->source->voucher_no) {

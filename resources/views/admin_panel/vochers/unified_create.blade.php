@@ -944,7 +944,7 @@ body {
                             <select name="from_account_id" id="it_from_account" class="form-select select2-account" required>
                                 <option value="">Select source cash/bank account...</option>
                                 @foreach($accounts as $acc)
-                                    <option value="{{ $acc->id }}">{{ $acc->title }} ({{ $acc->account_code }})</option>
+                                    <option value="{{ $acc->id }}">{{ $acc->title }}@if(!empty($acc->head_name)) [{{ $acc->head_name }}]@endif ({{ $acc->account_code }})</option>
                                 @endforeach
                             </select>
                         </div>
@@ -957,7 +957,7 @@ body {
                             <select name="to_account_id" id="it_to_account" class="form-select select2-account" required>
                                 <option value="">Select destination cash/bank account...</option>
                                 @foreach($accounts as $acc)
-                                    <option value="{{ $acc->id }}">{{ $acc->title }} ({{ $acc->account_code }})</option>
+                                    <option value="{{ $acc->id }}">{{ $acc->title }}@if(!empty($acc->head_name)) [{{ $acc->head_name }}]@endif ({{ $acc->account_code }})</option>
                                 @endforeach
                             </select>
                         </div>

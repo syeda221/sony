@@ -135,11 +135,13 @@ class AccountsHeadController extends Controller
 
     public function showLedger($id, Request $request)
     {
-        $account = Account::findOrFail($id);
+        $account = Account::with('head')->findOrFail($id);
 
         // Dynamically calculate accurate live balance from journal entries + opening balance
         $totalDebits = (float) JournalEntry::where('account_id', $id)->sum('debit');
         $totalCredits = (float) JournalEntry::where('account_id', $id)->sum('credit');
+        $isCreditNormal = $account->isCreditNormal();
+
         $calculatedBalance = (float) ($account->opening_balance ?? 0) + $totalDebits - $totalCredits;
 
         // Auto-heal current_balance in database if it went out of sync
@@ -147,6 +149,11 @@ class AccountsHeadController extends Controller
             $account->current_balance = $calculatedBalance;
             $account->save();
         }
+
+        // Display balance in the account's natural normal-balance direction
+        $displayBalance = $isCreditNormal
+            ? (float) ($account->opening_balance ?? 0) + $totalCredits - $totalDebits
+            : $calculatedBalance;
 
         $query = JournalEntry::where('account_id', $id)
             ->with('party')
@@ -159,7 +166,7 @@ class AccountsHeadController extends Controller
 
         $entries = $query->get();
 
-        return view('admin_panel.accounts.ledger', compact('account', 'entries'));
+        return view('admin_panel.accounts.ledger', compact('account', 'entries', 'displayBalance', 'isCreditNormal'));
     }
 
     public function toggleStatus($id)
