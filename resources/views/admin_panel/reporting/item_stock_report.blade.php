@@ -591,6 +591,14 @@ $(document).ready(function() {
                         let safeWh = $('<div>').text(s.warehouse_name || 'Main Stock').html();
                         let safeBatch = $('<div>').text(s.batch_no || '-').html();
 
+                        let costVal = parseFloat(s.cost_price) || 0;
+                        let rebVal = parseFloat(s.rebate_amount) || 0;
+                        let costHtml = rebVal > 0
+                            ? `<small class="text-muted text-decoration-line-through d-block" style="font-size:.7rem;">Rs ${(costVal + rebVal).toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}</small>
+                               <span class="text-success fw-bold">Rs ${costVal.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}</span>
+                               <small class="text-success d-block" style="font-size:.68rem;">(-Rs ${rebVal.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})} Reb)</small>`
+                            : `Rs ${costVal.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}`;
+
                         tbody.append(`
                             <tr data-serial-row="1">
                                 <td class="ps-4 text-muted" style="font-size:.75rem;">${i + 1}</td>
@@ -600,7 +608,7 @@ $(document).ready(function() {
                                 <td class="fw-semibold text-secondary">${safeWh}</td>
                                 <td><span class="badge bg-light text-dark border">${safeBatch}</span></td>
                                 <td><span class="badge bg-warning text-dark border">${s.expiry_date || '-'}</span></td>
-                                <td class="fw-bold text-dark">Rs ${(parseFloat(s.cost_price) || 0).toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
+                                <td class="fw-bold text-dark">${costHtml}</td>
                                 <td class="text-center"><span class="badge bg-success px-2 py-1"><i class="fas fa-check-circle me-1"></i> Remaining</span></td>
                                 <td class="text-muted" style="font-size:.78rem;">${s.created_at || '-'}</td>
                             </tr>
@@ -1011,6 +1019,14 @@ $(document).ready(function() {
                             stBadge = `<span class="badge bg-secondary px-2 py-1">${s.status.toUpperCase()}</span>`;
                         }
 
+                        let sCostVal = parseFloat(s.cost_price) || 0;
+                        let sRebVal = parseFloat(s.rebate_amount) || 0;
+                        let sCostHtml = sRebVal > 0
+                            ? `<small class="text-muted text-decoration-line-through d-block" style="font-size:.7rem;">Rs ${(sCostVal + sRebVal).toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}</small>
+                               <span class="text-success fw-bold">Rs ${sCostVal.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}</span>
+                               <small class="text-success d-block" style="font-size:.68rem;">(-Rs ${sRebVal.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})} Reb)</small>`
+                            : `Rs ${sCostVal.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}`;
+
                         sTbody.append(`
                             <tr>
                                 <td class="ps-4 text-muted" style="font-size:.75rem;">${i + 1}</td>
@@ -1018,7 +1034,7 @@ $(document).ready(function() {
                                 <td><span class="badge bg-light text-dark border">${s.batch_no}</span></td>
                                 <td><span class="badge bg-warning text-dark border">${s.expiry_date || '-'}</span></td>
                                 <td class="fw-semibold text-secondary">${s.warehouse_name}</td>
-                                <td class="fw-bold text-dark">Rs ${s.cost_price.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
+                                <td class="fw-bold text-dark">${sCostHtml}</td>
                                 <td class="text-center">${stBadge}</td>
                                 <td class="text-muted" style="font-size:.78rem;">${s.created_at}</td>
                                 <td class="text-muted small">${s.remarks}</td>

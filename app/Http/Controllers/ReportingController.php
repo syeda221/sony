@@ -1500,6 +1500,20 @@ class ReportingController extends Controller
             $serials = [];
             if (\Illuminate\Support\Facades\Schema::hasTable('product_serials')) {
                 try {
+                    $serialRebates = [];
+                    if (\Illuminate\Support\Facades\Schema::hasTable('vendor_rebate_voucher_items') && \Illuminate\Support\Facades\Schema::hasTable('vendor_rebate_vouchers')) {
+                        $serialRebates = DB::table('vendor_rebate_voucher_items as vrvi')
+                            ->join('vendor_rebate_vouchers as vrv', 'vrv.id', '=', 'vrvi.vendor_rebate_voucher_id')
+                            ->where('vrvi.product_id', $productId)
+                            ->whereNotNull('vrvi.product_serial_id')
+                            ->whereNull('vrv.deleted_at')
+                            ->where('vrv.status', 'posted')
+                            ->groupBy('vrvi.product_serial_id')
+                            ->selectRaw('vrvi.product_serial_id, COALESCE(SUM(vrvi.rebate_amount), 0) as total_rebate')
+                            ->pluck('total_rebate', 'product_serial_id')
+                            ->toArray();
+                    }
+
                     $serials = DB::table('product_serials as s')
                         ->leftJoin('warehouses as w', 'w.id', '=', 's.warehouse_id')
                         ->leftJoin('product_batches as b', 'b.id', '=', 's.batch_id')
@@ -1513,7 +1527,7 @@ class ReportingController extends Controller
                         )
                         ->orderBy('s.created_at', 'desc')
                         ->get()
-                        ->map(function ($s) use ($productId, $serialCostMap, $serialInvoiceMap, $serialVendorMap, $productAvgPurchCost, $productPurchPrice) {
+                        ->map(function ($s) use ($productId, $serialCostMap, $serialInvoiceMap, $serialVendorMap, $serialRebates, $productAvgPurchCost, $productPurchPrice) {
                             $expDate = $s->expiry_date ?? null;
                             if (empty($expDate) && !empty($s->batch_no)) {
                                 $saleExp = DB::table('sale_items')
@@ -1528,28 +1542,28 @@ class ReportingController extends Controller
                             $cost = null;
                             $invNo = null;
                             $vendorName = $cleanSn !== '' ? ($serialVendorMap[$cleanSn] ?? null) : null;
+                            $rebateAmt = round((float) ($serialRebates[$s->id] ?? 0), 2);
 
-                            // 1. Exact match from purchase invoices
+                            // 1. Exact match from purchase invoices (for invoice/vendor metadata & fallback if cost_price missing)
                             $hasExactSerialCost = $cleanSn !== '' && isset($serialCostMap[$cleanSn]);
                             if ($hasExactSerialCost) {
-                                $cost = $serialCostMap[$cleanSn];
                                 $invNo = $serialInvoiceMap[$cleanSn] ?? null;
                             }
 
-                            // 2. Fallback to existing recorded cost_price before falling back to product average/default
-                            if ($cost === null) {
-                                $storedCost = (float) ($s->cost_price ?? 0);
-                                if ($storedCost > 0) {
-                                    $cost = $storedCost;
-                                } elseif ($productAvgPurchCost > 0) {
-                                    $cost = $productAvgPurchCost;
-                                } else {
-                                    $cost = $productPurchPrice;
-                                }
+                            $storedCost = (float) ($s->cost_price ?? 0);
+                            if ($storedCost > 0) {
+                                // Respect stored cost_price (which reflects vendor rebates)
+                                $cost = $storedCost;
+                            } elseif ($hasExactSerialCost) {
+                                $cost = max(0, round($serialCostMap[$cleanSn] - $rebateAmt, 2));
+                            } elseif ($productAvgPurchCost > 0) {
+                                $cost = max(0, round($productAvgPurchCost - $rebateAmt, 2));
+                            } else {
+                                $cost = max(0, round($productPurchPrice - $rebateAmt, 2));
                             }
 
-                            // Sync product_serials cost_price only when missing or resolved from exact purchase invoice serial cost
-                            if ($cost > 0 && !empty($s->id) && abs((float)($s->cost_price ?? 0) - $cost) > 0.001 && ($hasExactSerialCost || (float)($s->cost_price ?? 0) <= 0)) {
+                            // Only sync product_serials cost_price when it was missing (<= 0)
+                            if ($cost > 0 && !empty($s->id) && $storedCost <= 0) {
                                 try {
                                     DB::table('product_serials')->where('id', $s->id)->update(['cost_price' => $cost]);
                                 } catch (\Throwable $e) {}
@@ -1569,6 +1583,7 @@ class ReportingController extends Controller
                                 'vendor_name'    => $vendorName ?: '-',
                                 'status'         => strtolower($s->status ?? 'available'),
                                 'cost_price'     => (float) $cost,
+                                'rebate_amount'  => $rebateAmt,
                                 'expiry_date'    => !empty($expDate) ? date('d M Y', strtotime($expDate)) : '-',
                                 'remarks'        => $remarks,
                                 'created_at'     => !empty($s->created_at) ? date('d M Y h:i A', strtotime($s->created_at)) : '-',
