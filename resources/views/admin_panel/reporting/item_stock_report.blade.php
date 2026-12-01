@@ -120,6 +120,7 @@
             <div>
                 <div style="font-size:.7rem; font-weight:700; text-transform:uppercase; opacity:.85;">Grand Stock Value</div>
                 <div class="fs-4 fw-bold mt-1" id="kpiGrandStockValue">Rs 0.00</div>
+                <div class="mt-1" id="kpiGrandRebateNote" style="font-size:.72rem; opacity:.92; display:none;"></div>
             </div>
             <div style="font-size:24px; opacity:.8;"><i class="fas fa-coins"></i></div>
         </div>
@@ -733,6 +734,12 @@ $(document).ready(function() {
 
                 // Update KPIs
                 $('#kpiGrandStockValue').text('Rs ' + (res.grand_total || 0).toLocaleString(undefined, {minimumFractionDigits: 2}));
+                let totalReb = parseFloat(res.total_rebate) || 0;
+                if (totalReb > 0) {
+                    $('#kpiGrandRebateNote').text('Rebate Less: -Rs ' + totalReb.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})).show();
+                } else {
+                    $('#kpiGrandRebateNote').hide().text('');
+                }
                 
                 let totalStock = res.total_current_stock || 0;
                 $('#kpiTotalStock').text(totalStock.toLocaleString() + ' Units');
@@ -768,7 +775,8 @@ $(document).ready(function() {
                     <th class="text-center" style="width:120px;">Stock Balance</th>
                     <th class="text-center" style="width:110px;">Cartons / Loose</th>
                     <th class="text-end" style="width:110px;">Avg Cost (Rs)</th>
-                    <th class="text-end" style="width:130px;">Stock Value (Rs)</th>
+                    <th class="text-end" style="width:120px;">Rebate (Less)</th>
+                    <th class="text-end" style="width:140px;">Stock Value (Rs)</th>
                     <th class="text-center" style="width:100px;">Status</th>
                     <th class="text-center" style="width:105px;">History</th>
                 </tr>
@@ -787,6 +795,7 @@ $(document).ready(function() {
                     <th class="text-end">Purch Return (-)</th>
                     <th class="text-center" style="background:#fffbeb !important; color:#b45309 !important;">Adjustments (+/-)</th>
                     <th class="text-end fw-bold" style="background:#eef2ff !important; color:#4f46e5 !important;">Closing Stock</th>
+                    <th class="text-end">Rebate (Less)</th>
                     <th class="text-end">Stock Value (Rs)</th>
                     <th class="text-center" style="width:105px;">History</th>
                 </tr>
@@ -801,14 +810,28 @@ $(document).ready(function() {
         tfooter.empty();
 
         if (!data || data.length === 0) {
-            tbody.append(`<tr><td colspan="12" class="text-center py-5 text-muted">No stock data found for the selected filters.</td></tr>`);
+            tbody.append(`<tr><td colspan="13" class="text-center py-5 text-muted">No stock data found for the selected filters.</td></tr>`);
             return;
         }
 
         let totalValue = 0;
+        let totalRebate = 0;
 
         $.each(data, function (i, row) {
-            totalValue += parseFloat(row.stock_value) || 0;
+            let stockVal = parseFloat(row.stock_value) || 0;
+            let rebVal = parseFloat(row.rebate_amount) || 0;
+            totalValue += stockVal;
+            totalRebate += rebVal;
+
+            let rebateHtml = rebVal > 0
+                ? `<span class="badge rounded-pill border px-2 py-1" style="background-color:#ecfdf5; color:#047857; border-color:#a7f3d0 !important; font-size:11px; font-weight:700;"><i class="fas fa-tags me-1" style="font-size:10px;"></i>-Rs ${rebVal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>`
+                : `<span class="text-muted">—</span>`;
+
+            let stockValueHtml = rebVal > 0
+                ? `<small class="text-muted text-decoration-line-through d-block" style="font-size:.7rem;">Rs ${(stockVal + rebVal).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</small>
+                   <span class="text-success fw-bold">Rs ${stockVal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
+                   <small class="text-success d-block" style="font-size:.68rem;">(-${rebVal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})} Reb)</small>`
+                : `Rs ${stockVal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
 
             let historyBtn = `
                 <div class="d-inline-flex align-items-center gap-1">
@@ -839,7 +862,8 @@ $(document).ready(function() {
                     <td class="text-center fw-bold text-primary">${row.formatted_stock}</td>
                     <td class="text-center fw-semibold text-secondary">${row.carton_display || '—'}</td>
                     <td class="text-end">Rs ${parseFloat(row.average_price).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
-                    <td class="text-end fw-bold text-dark">Rs ${parseFloat(row.stock_value).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
+                    <td class="text-end">${rebateHtml}</td>
+                    <td class="text-end fw-bold text-dark">${stockValueHtml}</td>
                     <td class="text-center">${statusBadge}</td>
                     <td class="text-center">${historyBtn}</td>
                 </tr>`;
@@ -867,7 +891,8 @@ $(document).ready(function() {
                     <td class="text-end text-danger">-${parseFloat(row.purch_returned_qty).toLocaleString()}</td>
                     <td class="text-center" style="background:#fffbeb !important;">${adjBadge}</td>
                     <td class="text-end fw-bold text-primary" style="background:#eef2ff !important;">${row.formatted_stock}</td>
-                    <td class="text-end fw-bold">Rs ${parseFloat(row.stock_value).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
+                    <td class="text-end">${rebateHtml}</td>
+                    <td class="text-end fw-bold">${stockValueHtml}</td>
                     <td class="text-center">${historyBtn}</td>
                 </tr>`;
                 tbody.append(rowHtml);
@@ -875,11 +900,20 @@ $(document).ready(function() {
         });
 
         // Table Footer Summary
+        let footerRebateHtml = totalRebate > 0
+            ? `<span class="text-success">-Rs ${totalRebate.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>`
+            : `<span class="text-muted">Rs 0.00</span>`;
+        let footerTotalHtml = totalRebate > 0
+            ? `<small class="text-muted text-decoration-line-through d-block" style="font-size:.72rem;">Rs ${(totalValue + totalRebate).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</small>
+               <span class="text-primary fs-6">Rs ${totalValue.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>`
+            : `<span class="text-primary fs-6">Rs ${totalValue.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>`;
+
         if (mode === 'summary') {
             tfooter.append(`
                 <tr class="bg-light fw-bold">
                     <td colspan="8" class="text-end">Grand Stock Valuation Total:</td>
-                    <td class="text-end text-primary fs-6">Rs ${totalValue.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
+                    <td class="text-end">${footerRebateHtml}</td>
+                    <td class="text-end">${footerTotalHtml}</td>
                     <td colspan="2"></td>
                 </tr>
             `);
@@ -887,7 +921,8 @@ $(document).ready(function() {
             tfooter.append(`
                 <tr class="bg-light fw-bold">
                     <td colspan="10" class="text-end">Grand Stock Valuation Total:</td>
-                    <td class="text-end text-primary fs-6">Rs ${totalValue.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
+                    <td class="text-end">${footerRebateHtml}</td>
+                    <td class="text-end">${footerTotalHtml}</td>
                     <td></td>
                 </tr>
             `);
@@ -1086,9 +1121,9 @@ $(document).ready(function() {
             return;
         }
 
-        let csv = 'Item Code,Item Name,Category,Unit,Current Stock,Cartons,Avg Price (Rs),Stock Value (Rs)\n';
+        let csv = 'Item Code,Item Name,Category,Unit,Current Stock,Cartons,Avg Price (Rs),Rebate (Rs),Stock Value (Rs)\n';
         $.each(currentReportData, function (i, r) {
-            csv += `"${r.item_code || ''}","${r.item_name}","${r.category_name}","${r.unit_name}","${r.balance}","${r.cartons}","${r.average_price}","${r.stock_value}"\n`;
+            csv += `"${r.item_code || ''}","${r.item_name}","${r.category_name}","${r.unit_name}","${r.balance}","${r.cartons}","${r.average_price}","${r.rebate_amount || 0}","${r.stock_value}"\n`;
         });
 
         let blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });

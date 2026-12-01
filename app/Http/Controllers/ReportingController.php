@@ -533,8 +533,27 @@ class ReportingController extends Controller
         $totalCurrentStock = 0;
         $totalAdjustments  = 0;
         $totalSoldAmount   = 0;
+        $totalRebateAmount = 0;
+
+        $rebatesByProduct = [];
+        if (\Illuminate\Support\Facades\Schema::hasTable('vendor_rebate_voucher_items') && \Illuminate\Support\Facades\Schema::hasTable('vendor_rebate_vouchers')) {
+            $rebQuery = DB::table('vendor_rebate_voucher_items as vrvi')
+                ->join('vendor_rebate_vouchers as vrv', 'vrv.id', '=', 'vrvi.vendor_rebate_voucher_id')
+                ->whereNull('vrv.deleted_at')
+                ->where('vrv.status', 'posted');
+            if ($dateTo) {
+                $rebQuery->whereDate('vrv.voucher_date', '<=', $dateTo);
+            }
+            $rebatesByProduct = $rebQuery
+                ->groupBy('vrvi.product_id')
+                ->selectRaw('vrvi.product_id, COALESCE(SUM(vrvi.rebate_amount), 0) as total_rebate')
+                ->pluck('total_rebate', 'product_id')
+                ->toArray();
+        }
 
         foreach ($products as $product) {
+            $productRebate = round((float) ($rebatesByProduct[$product->id] ?? 0), 2);
+            $rebateAssignedForProduct = false;
             // Determine default purchase price per piece
             $productPurchPrice = 0;
             if ($product->size_mode === 'by_size' || $product->size_mode === 'by_m2') {
@@ -910,6 +929,9 @@ class ReportingController extends Controller
                         $availBatches = $bQuery->get();
                         if ($availBatches->count() > 0) {
                             $stockValue = (float) $availBatches->sum(fn($b) => (float)$b->qty * (float)$b->cost_price);
+                            if ($productRebate > 0 && !$rebateAssignedForProduct) {
+                                $stockValue = max(0, $stockValue - $productRebate);
+                            }
                             $averagePrice = $balance > 0 ? round($stockValue / $balance, 2) : $averagePrice;
                         }
                     } elseif ($balance > 0) {
@@ -957,6 +979,13 @@ class ReportingController extends Controller
                     if ($balance <= 0) $status = 'out_of_stock';
                     elseif ($minQ > 0 && $balance < $minQ) $status = 'low_stock';
 
+                    $rowRebate = (!$rebateAssignedForProduct && (!($warehouseId && $warehouseId !== 'all' && $reportMode === 'summary') || $balance > 0))
+                        ? $productRebate
+                        : 0;
+                    if ($rowRebate > 0) {
+                        $rebateAssignedForProduct = true;
+                    }
+
                     $rows[] = [
                         'id'              => $product->id,
                         'item_code'       => $product->item_code,
@@ -978,6 +1007,7 @@ class ReportingController extends Controller
                         'cartons'         => $cartons,
                         'loose'           => $loose,
                         'average_price'   => $averagePrice,
+                        'rebate_amount'   => $rowRebate,
                         'stock_value'     => $stockValue,
                         'status'          => $status,
                     ];
@@ -1085,6 +1115,9 @@ class ReportingController extends Controller
                     $availBatches = $bQuery->get();
                     if ($availBatches->count() > 0) {
                         $stockValue = (float) $availBatches->sum(fn($b) => (float)$b->qty * (float)$b->cost_price);
+                        if ($productRebate > 0) {
+                            $stockValue = max(0, $stockValue - $productRebate);
+                        }
                         $averagePrice = $balance > 0 ? round($stockValue / $balance, 2) : $averagePrice;
                     }
                 } elseif ($balance > 0) {
@@ -1152,6 +1185,7 @@ class ReportingController extends Controller
                     'cartons'         => $cartons,
                     'loose'           => $loose,
                     'average_price'   => $averagePrice,
+                    'rebate_amount'   => $productRebate,
                     'stock_value'     => $stockValue,
                     'status'          => $status,
                 ];
@@ -1162,9 +1196,12 @@ class ReportingController extends Controller
             $rows = array_values(array_filter($rows, fn ($r) => (float) ($r['balance'] ?? 0) > 0));
         }
 
+        $totalRebateAmount = round(array_sum(array_column($rows, 'rebate_amount')), 2);
+
         return response()->json([
             'data'                  => $rows,
             'grand_total'           => $grandTotalValue,
+            'total_rebate'          => $totalRebateAmount,
             'total_current_stock'   => $totalCurrentStock,
             'total_adjustments_qty' => $totalAdjustments,
             'total_sold_amount'     => $totalSoldAmount,
