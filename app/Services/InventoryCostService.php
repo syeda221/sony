@@ -223,6 +223,35 @@ class InventoryCostService
             ];
         }
 
+        // 6. Vendor Rebates (reduces remaining inventory cost value without changing quantity)
+        if (Schema::hasTable('vendor_rebate_voucher_items') && Schema::hasTable('vendor_rebate_vouchers')) {
+            $rebQuery = DB::table('vendor_rebate_voucher_items as vrvi')
+                ->join('vendor_rebate_vouchers as vrv', 'vrv.id', '=', 'vrvi.vendor_rebate_voucher_id')
+                ->where('vrvi.product_id', $productId)
+                ->whereNull('vrv.deleted_at')
+                ->where('vrv.status', 'posted');
+
+            if ($dateLimit) {
+                $rebQuery->whereDate('vrv.voucher_date', '<=', $dateLimit);
+            }
+
+            $rebItems = $rebQuery->select('vrvi.rebate_amount', 'vrv.voucher_date', 'vrv.created_at as vrv_created_at')->get();
+            foreach ($rebItems as $rebItem) {
+                $rebAmt = (float) ($rebItem->rebate_amount ?? 0);
+                if ($rebAmt <= 0) {
+                    continue;
+                }
+                $rDate = $rebItem->voucher_date ?: substr((string) $rebItem->vrv_created_at, 0, 10);
+                $rTime = $rebItem->vrv_created_at ? substr((string) $rebItem->vrv_created_at, 11, 8) : '23:59:59';
+                $events[] = [
+                    'ts' => $rDate . ' ' . $rTime,
+                    'order' => 5,
+                    'type' => 'rebate',
+                    'amount' => $rebAmt,
+                ];
+            }
+        }
+
         usort($events, function ($a, $b) {
             $cmp = strcmp($a['ts'], $b['ts']);
             return $cmp !== 0 ? $cmp : ($a['order'] <=> $b['order']);
@@ -281,6 +310,8 @@ class InventoryCostService
                 $runningValue += ($ev['qty'] * $rUnit);
             } elseif ($ev['type'] === 'purchase_return') {
                 $runningQty = max(0.0, $runningQty - $ev['qty']);
+                $runningValue = $runningQty > 0 ? max(0.0, $runningValue - $ev['amount']) : 0.0;
+            } elseif ($ev['type'] === 'rebate') {
                 $runningValue = $runningQty > 0 ? max(0.0, $runningValue - $ev['amount']) : 0.0;
             }
         }

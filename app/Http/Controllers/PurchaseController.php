@@ -130,16 +130,33 @@ class PurchaseController extends Controller
         }
 
         $Purchase = $query->get();
+
+        // Fetch total rebate voucher amounts per purchase (from posted, non-deleted rebate vouchers)
+        $rebatesByPurchase = [];
+        if (\Illuminate\Support\Facades\Schema::hasTable('vendor_rebate_voucher_items') && $Purchase->isNotEmpty()) {
+            $rebatesByPurchase = DB::table('vendor_rebate_voucher_items as vrvi')
+                ->join('vendor_rebate_vouchers as vrv', 'vrv.id', '=', 'vrvi.vendor_rebate_voucher_id')
+                ->whereNull('vrv.deleted_at')
+                ->where('vrv.status', 'posted')
+                ->whereIn('vrvi.purchase_id', $Purchase->pluck('id'))
+                ->groupBy('vrvi.purchase_id')
+                ->selectRaw('vrvi.purchase_id, COALESCE(SUM(vrvi.rebate_amount), 0) as total_rebate')
+                ->pluck('total_rebate', 'purchase_id')
+                ->toArray();
+        }
         
-        // Calculate updated amounts after returns
-        $Purchase->each(function ($purchase) {
-            // Calculate total returned amount for this purchase
+        // Calculate updated amounts after returns and rebate vouchers
+        $Purchase->each(function ($purchase) use ($rebatesByPurchase) {
+            // Calculate total returned amount & rebate amount for this purchase
             $totalReturned = $purchase->returns->sum('net_amount');
+            $totalRebate = (float) ($rebatesByPurchase[$purchase->id] ?? 0);
+            $totalDeduction = $totalReturned + $totalRebate;
             
             // Store calculated values as attributes
             $purchase->total_returned = $totalReturned;
-            $purchase->updated_net_amount = max(0, $purchase->net_amount - $totalReturned);
-            $purchase->updated_due_amount = max(0, $purchase->due_amount - $totalReturned);
+            $purchase->total_rebate = $totalRebate;
+            $purchase->updated_net_amount = max(0, $purchase->net_amount - $totalDeduction);
+            $purchase->updated_due_amount = max(0, $purchase->due_amount - $totalDeduction);
             
             // Check if fully returned
             $purchase->is_fully_returned = $purchase->net_amount > 0 && $totalReturned >= $purchase->net_amount;

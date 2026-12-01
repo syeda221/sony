@@ -355,6 +355,10 @@ body {
             <i class="fas fa-building-columns"></i>
             <span>Internal Transfer (Cash ↔ Bank)</span>
         </div>
+        <div class="voucher-type-pill" data-type="vendor_rebate">
+            <i class="fas fa-tags"></i>
+            <span>Vendor Rebate Voucher</span>
+        </div>
     </div>
 
     {{-- MAIN VOUCHER FORM CONTAINER CARD --}}
@@ -983,6 +987,103 @@ body {
             </form>
         </div>
 
+        {{-- =========================================================================
+           6. VENDOR REBATE VOUCHER (Auto-load Eligible Remaining Stock by Vendor)
+           ========================================================================= --}}
+        <div class="voucher-form-section" id="form-vendor_rebate">
+            <form class="voucher-form" id="vendorRebateForm" data-action="{{ route('vendor_rebate_vouchers.store') }}" method="POST">
+                @csrf
+                <div class="row g-3 mb-4 pb-3 border-bottom align-items-end">
+                    <div class="col-md-2">
+                        <label class="pw-label">REBATE VOUCHER NO</label>
+                        <input type="text" class="form-control pw-input fw-bold text-success" value="{{ $nextRbvid }}" readonly>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="pw-label">DATE <span class="text-danger">*</span></label>
+                        <input type="date" name="voucher_date" class="form-control pw-input" value="{{ date('Y-m-d') }}" required>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="pw-label">SELECT VENDOR <span class="text-danger">*</span></label>
+                        <select name="vendor_id" id="rebateVendorSelect" class="form-select select2-vendor" required>
+                            <option value="">-- Select Vendor to Load Eligible Stock --</option>
+                            @foreach($vendors as $v)
+                                <option value="{{ $v->id }}">{{ $v->name }} @if($v->phone)({{ $v->phone }})@endif</option>
+                            @endforeach
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="pw-label">REMARKS</label>
+                        <input type="text" name="remarks" class="form-control pw-input" placeholder="e.g. Price drop rebate / stock protection">
+                    </div>
+                </div>
+
+                {{-- Vendor Payable Summary Bar --}}
+                <div class="alert alert-light border d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 py-2 px-3" id="rebateVendorSummaryBar" style="display: none !important;">
+                    <div>
+                        <span class="text-muted small fw-semibold text-uppercase me-2">Selected Vendor:</span>
+                        <span class="fw-bold text-dark" id="rebateVendorNameDisplay">-</span>
+                    </div>
+                    <div class="d-flex gap-4 align-items-center">
+                        <div>
+                            <span class="text-muted small me-1">Current Payable Balance:</span>
+                            <span class="fw-bold text-danger" id="rebateVendorBalanceDisplay">Rs. 0.00</span>
+                        </div>
+                        <div>
+                            <span class="text-muted small me-1">Balance After Rebate:</span>
+                            <span class="fw-bold text-success" id="rebateVendorAfterBalanceDisplay">Rs. 0.00</span>
+                        </div>
+                    </div>
+                </div>
+
+                {{-- Eligible Remaining Stock Table --}}
+                <div class="table-responsive border rounded-3 mb-3">
+                    <table class="table table-hover align-middle mb-0" id="rebateEligibleTable">
+                        <thead class="table-light">
+                            <tr>
+                                <th style="width: 45px;">#</th>
+                                <th>Product Name</th>
+                                <th>Brand</th>
+                                <th>Model</th>
+                                <th>Serial Number</th>
+                                <th class="text-end">Original Purchase Price</th>
+                                <th class="text-end">Remaining Stock</th>
+                                <th style="width: 190px;" class="text-end">Rebate Amount (PKR)</th>
+                            </tr>
+                        </thead>
+                        <tbody id="rebateEligibleTbody">
+                            <tr>
+                                <td colspan="8" class="text-center text-muted py-5">
+                                    <i class="fas fa-truck-loading fa-2x mb-2 d-block opacity-50"></i>
+                                    Select a vendor above to automatically load eligible products &amp; serial numbers currently in stock.
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                {{-- Totals & Submit --}}
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 pt-2 border-top">
+                    <div class="d-flex gap-4 align-items-center">
+                        <div>
+                            <span class="text-muted small text-uppercase fw-semibold d-block">Eligible Items</span>
+                            <span class="fw-bold fs-5 text-dark" id="rebateEligibleCount">0</span>
+                        </div>
+                        <div>
+                            <span class="text-muted small text-uppercase fw-semibold d-block">Items With Rebate</span>
+                            <span class="fw-bold fs-5 text-primary" id="rebateActiveCount">0</span>
+                        </div>
+                        <div>
+                            <span class="text-muted small text-uppercase fw-semibold d-block">Total Rebate Amount</span>
+                            <span class="fw-bold fs-4 text-success" id="rebateGrandTotal">Rs. 0.00</span>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-success px-5 py-2 fw-bold text-white shadow" id="btnSaveRebateVoucher" style="border-radius: 10px;" disabled>
+                        <i class="fas fa-check-circle me-1"></i> SAVE VENDOR REBATE VOUCHER
+                    </button>
+                </div>
+            </form>
+        </div>
+
     </div>
 </div>
 
@@ -1434,6 +1535,162 @@ document.addEventListener('DOMContentLoaded', function() {
     if (requestedType && $('#voucherTypeSelector .voucher-type-pill[data-type="' + requestedType + '"]').length) {
         $('#voucherTypeSelector .voucher-type-pill[data-type="' + requestedType + '"]').trigger('click');
     }
+
+    // =========================================================================
+    // VENDOR REBATE VOUCHER: Auto-load eligible remaining stock & calculate total
+    // =========================================================================
+    let currentVendorPayable = 0;
+
+    function formatPkr(val) {
+        return 'Rs. ' + Number(val || 0).toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function escapeHtml(str) {
+        return String(str ?? '').replace(/[&<>"']/g, function(m) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m];
+        });
+    }
+
+    function recalcRebateTotals() {
+        let total = 0;
+        let activeCount = 0;
+        $('.rebate-amount-input').each(function() {
+            const val = parseFloat($(this).val()) || 0;
+            const tr = $(this).closest('tr');
+            if (val > 0) {
+                total += val;
+                activeCount++;
+                tr.addClass('table-success');
+            } else {
+                tr.removeClass('table-success');
+            }
+        });
+        $('#rebateActiveCount').text(activeCount);
+        $('#rebateGrandTotal').text(formatPkr(total));
+        $('#rebateVendorAfterBalanceDisplay').text(formatPkr(currentVendorPayable - total));
+        $('#btnSaveRebateVoucher').prop('disabled', total <= 0);
+    }
+
+    $(document).on('input', '.rebate-amount-input', function() {
+        const maxVal = parseFloat($(this).attr('max'));
+        let val = parseFloat($(this).val());
+        if (!isNaN(val) && val < 0) {
+            $(this).val(0);
+        } else if (!isNaN(maxVal) && !isNaN(val) && val > maxVal) {
+            $(this).val(maxVal);
+        }
+        recalcRebateTotals();
+    });
+
+    $('#rebateVendorSelect').on('change', function() {
+        const vendorId = $(this).val();
+        const tbody = $('#rebateEligibleTbody');
+        currentVendorPayable = 0;
+        $('#rebateEligibleCount').text('0');
+        recalcRebateTotals();
+
+        if (!vendorId) {
+            $('#rebateVendorSummaryBar').attr('style', 'display: none !important;');
+            tbody.html(`
+                <tr>
+                    <td colspan="8" class="text-center text-muted py-5">
+                        <i class="fas fa-truck-loading fa-2x mb-2 d-block opacity-50"></i>
+                        Select a vendor above to automatically load eligible products &amp; serial numbers currently in stock.
+                    </td>
+                </tr>
+            `);
+            return;
+        }
+
+        tbody.html(`
+            <tr>
+                <td colspan="8" class="text-center text-primary py-5">
+                    <i class="fas fa-spinner fa-spin fa-2x mb-2 d-block"></i>
+                    Loading eligible remaining stock for selected vendor...
+                </td>
+            </tr>
+        `);
+
+        $.get('/vendor-rebate-vouchers/eligible-stock/' + vendorId, function(resp) {
+            if (!resp || !resp.success) {
+                tbody.html('<tr><td colspan="8" class="text-center text-danger py-4">Failed to load eligible stock.</td></tr>');
+                return;
+            }
+
+            currentVendorPayable = parseFloat(resp.vendor_balance || 0);
+            $('#rebateVendorNameDisplay').text(resp.vendor ? resp.vendor.name : '-');
+            $('#rebateVendorBalanceDisplay').text(formatPkr(currentVendorPayable));
+            $('#rebateVendorAfterBalanceDisplay').text(formatPkr(currentVendorPayable));
+            $('#rebateVendorSummaryBar').removeAttr('style');
+
+            const items = resp.items || [];
+            $('#rebateEligibleCount').text(items.length);
+
+            if (items.length === 0) {
+                tbody.html(`
+                    <tr>
+                        <td colspan="8" class="text-center text-muted py-5">
+                            <i class="fas fa-box-open fa-2x mb-2 d-block opacity-50"></i>
+                            No eligible remaining stock found for this vendor (all purchased items are either sold or already rebated).
+                        </td>
+                    </tr>
+                `);
+                return;
+            }
+
+            let html = '';
+            items.forEach(function(item, idx) {
+                const maxRebate = item.row_type === 'serial'
+                    ? parseFloat(item.current_cost_price || item.original_purchase_price || 0)
+                    : parseFloat((item.current_cost_price || item.original_purchase_price || 0) * (item.remaining_stock || 1));
+
+                html += `
+                    <tr>
+                        <td class="text-muted fw-semibold">${idx + 1}</td>
+                        <td>
+                            <div class="fw-bold text-dark">${escapeHtml(item.product_name)}</div>
+                            <div class="small text-muted">
+                                ${item.item_code ? '<span class="me-2">Code: ' + escapeHtml(item.item_code) + '</span>' : ''}
+                                ${item.invoice_no ? '<span>Inv: ' + escapeHtml(item.invoice_no) + '</span>' : ''}
+                            </div>
+                            <input type="hidden" name="items[${idx}][product_id]" value="${item.product_id}">
+                            <input type="hidden" name="items[${idx}][product_serial_id]" value="${item.product_serial_id ?? ''}">
+                            <input type="hidden" name="items[${idx}][purchase_id]" value="${item.purchase_id ?? ''}">
+                            <input type="hidden" name="items[${idx}][purchase_item_id]" value="${item.purchase_item_id ?? ''}">
+                            <input type="hidden" name="items[${idx}][original_purchase_price]" value="${item.original_purchase_price}">
+                        </td>
+                        <td>${escapeHtml(item.brand_name || '-')}</td>
+                        <td>${escapeHtml(item.model || '-')}</td>
+                        <td>
+                            ${item.serial_number && item.serial_number !== '-'
+                                ? '<span class="badge bg-dark-subtle text-dark font-monospace">' + escapeHtml(item.serial_number) + '</span>'
+                                : '<span class="text-muted">-</span>'}
+                        </td>
+                        <td class="text-end fw-semibold">
+                            ${formatPkr(item.original_purchase_price)}
+                            ${parseFloat(item.current_cost_price) !== parseFloat(item.original_purchase_price)
+                                ? '<div class="small text-primary">Curr: ' + formatPkr(item.current_cost_price) + '</div>'
+                                : ''}
+                        </td>
+                        <td class="text-end fw-bold">${item.remaining_stock}</td>
+                        <td class="text-end">
+                            <input type="number"
+                                   step="0.01"
+                                   min="0"
+                                   max="${maxRebate.toFixed(2)}"
+                                   name="items[${idx}][rebate_amount]"
+                                   class="form-control form-control-sm text-end fw-bold rebate-amount-input"
+                                   placeholder="0.00">
+                        </td>
+                    </tr>
+                `;
+            });
+            tbody.html(html);
+            recalcRebateTotals();
+        }).fail(function() {
+            tbody.html('<tr><td colspan="8" class="text-center text-danger py-4">Error loading eligible stock from server.</td></tr>');
+        });
+    });
 });
 </script>
 

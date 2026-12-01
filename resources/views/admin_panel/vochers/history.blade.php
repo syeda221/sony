@@ -320,6 +320,7 @@
         <button class="filter-card-btn" data-type="payment_out"><i class="fas fa-arrow-left text-warning me-1"></i> Payment Out (Payments)</button>
         <button class="filter-card-btn" data-type="party_transfer"><i class="fas fa-right-left text-primary me-1"></i> Party Transfer</button>
         <button class="filter-card-btn" data-type="internal_transfer"><i class="fas fa-money-bill-transfer text-info me-1"></i> Internal Transfer</button>
+        <button class="filter-card-btn" data-type="vendor_rebate"><i class="fas fa-tags text-success me-1"></i> Vendor Rebate</button>
     </div>
 
     {{-- Advanced Filters --}}
@@ -452,6 +453,7 @@ $(function() {
                     else if (r.source === 'payment_out') badge = 'bg-warning text-dark';
                     else if (r.source === 'party_transfer') badge = 'bg-primary text-white';
                     else if (r.source === 'internal_transfer') badge = 'bg-info text-dark';
+                    else if (r.source === 'vendor_rebate') badge = 'bg-success text-white';
                     return '<span class="badge ' + badge + '">' + (v || '-') + '</span>';
                 }
             },

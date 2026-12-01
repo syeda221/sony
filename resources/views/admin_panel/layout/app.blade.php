@@ -1094,6 +1094,10 @@
                                             <li><a href="{{ route('all_Payment_vochers') }}"><i
                                                         class="fa-solid fa-wallet"></i> Payment Voucher</a></li>
                                         @endcan
+                                        @canany(['vouchers.view', 'all.vouchers.view'])
+                                            <li><a href="{{ route('vendor_rebate_vouchers.index') }}"><i
+                                                        class="fa-solid fa-tags text-success"></i> Vendor Rebate Voucher</a></li>
+                                        @endcanany
                                         @can('income.voucher.view')
                                             <li><a href="{{ route('vouchers.index', 'income voucher') }}"><i
                                                         class="fa-solid fa-wallet"></i> Income Voucher</a></li>

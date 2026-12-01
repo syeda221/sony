@@ -61,15 +61,30 @@
             @endif
         </td>
 
+        <td class="text-end text-dark">
+            @if (($purchase->total_rebate ?? 0) > 0)
+                <span class="badge rounded-pill border px-2 py-1" style="background-color: #ecfdf5; color: #047857; border-color: #a7f3d0 !important; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;">
+                    <i class="fas fa-tags" style="font-size: 10px;"></i> -Rs. {{ number_format($purchase->total_rebate, 2) }}
+                </span>
+            @else
+                <span class="text-muted">Rs. 0.00</span>
+            @endif
+        </td>
+
         <td class="text-end fw-bold text-dark">
-            @if ($purchase->total_returned > 0)
+            @if ($purchase->total_returned > 0 || ($purchase->total_rebate ?? 0) > 0)
                 <div>
                     <small class="text-muted text-decoration-line-through">Rs. {{ number_format($purchase->net_amount, 2) }}</small>
                 </div>
                 <div class="text-success">
                     Rs. {{ number_format($purchase->updated_net_amount, 2) }}
                 </div>
-                <small class="text-danger">(-{{ number_format($purchase->total_returned, 2) }})</small>
+                @if ($purchase->total_returned > 0)
+                    <small class="text-danger d-block">(-{{ number_format($purchase->total_returned, 2) }} Ret)</small>
+                @endif
+                @if (($purchase->total_rebate ?? 0) > 0)
+                    <small class="text-success d-block">(-{{ number_format($purchase->total_rebate, 2) }} Reb)</small>
+                @endif
             @else
                 Rs. {{ number_format($purchase->net_amount, 2) }}
             @endif
@@ -79,7 +94,9 @@
         </td>
         <td class="text-end">
             @php
-                $displayDue = $purchase->total_returned > 0 ? $purchase->updated_due_amount : $purchase->due_amount;
+                $displayDue = ($purchase->total_returned > 0 || ($purchase->total_rebate ?? 0) > 0)
+                    ? $purchase->updated_due_amount
+                    : $purchase->due_amount;
             @endphp
             @if ($displayDue > 0)
                 <span class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill">{{ number_format($displayDue, 2) }}</span>

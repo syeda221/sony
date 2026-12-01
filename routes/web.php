@@ -33,6 +33,7 @@ use App\Http\Controllers\SubcategoryController;
 use App\Http\Controllers\UnitController;
 use App\Http\Controllers\UserController;
 use App\Http\Controllers\VendorController;
+use App\Http\Controllers\VendorRebateVoucherController;
 use App\Http\Controllers\VoucherController;
 use App\Http\Controllers\WarehouseController;
 use App\Http\Controllers\WarehouseStockController;
@@ -550,6 +551,14 @@ Route::middleware('auth')->group(function () {
     // Internal Transfer (Contra) Vouchers (Cash/Bank to Cash/Bank)
     Route::post('/store_internal_transfer', [VoucherController::class, 'storeInternalTransfer'])->middleware('permission:vouchers.create|all.vouchers.create|all.vouchers.view|vouchers.view')->name('store_internal_transfer');
     Route::delete('/internal_transfer/{id}', [VoucherController::class, 'destroyInternalTransferVoucher'])->name('internal_transfer.destroy');
+
+    // Vendor Rebate Vouchers
+    Route::get('/vendor-rebate-vouchers', [VendorRebateVoucherController::class, 'index'])->middleware('permission:vouchers.view|all.vouchers.view')->name('vendor_rebate_vouchers.index');
+    Route::get('/vendor-rebate-vouchers/create', [VendorRebateVoucherController::class, 'create'])->middleware('permission:vouchers.create|all.vouchers.create|all.vouchers.view|vouchers.view')->name('vendor_rebate_vouchers.create');
+    Route::get('/vendor-rebate-vouchers/eligible-stock/{vendorId}', [VendorRebateVoucherController::class, 'eligibleStock'])->middleware('permission:vouchers.create|all.vouchers.create|all.vouchers.view|vouchers.view')->name('vendor_rebate_vouchers.eligible_stock');
+    Route::post('/vendor-rebate-vouchers/store', [VendorRebateVoucherController::class, 'store'])->middleware('permission:vouchers.create|all.vouchers.create|all.vouchers.view|vouchers.view')->name('vendor_rebate_vouchers.store');
+    Route::get('/vendor-rebate-vouchers/{id}/print', [VendorRebateVoucherController::class, 'print'])->name('vendor_rebate_vouchers.print');
+    Route::delete('/vendor-rebate-vouchers/{id}', [VendorRebateVoucherController::class, 'destroy'])->name('vendor_rebate_vouchers.destroy');
 
     // AJAX helpers for vouchers
     Route::get('/get-accounts-by-head/{id}', [VoucherController::class, 'getAccountsByHead']);

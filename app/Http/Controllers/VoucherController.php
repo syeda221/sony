@@ -2791,6 +2791,17 @@ class VoucherController extends Controller
             ->first();
         $nextItvid = 'ITV-' . str_pad($lastItv ? $lastItv->id + 1 : 1, 3, '0', STR_PAD_LEFT);
 
+        $rebateYear = date('Y');
+        $lastRbv = DB::table('vendor_rebate_vouchers')
+            ->where('voucher_no', 'like', "RBV-{$rebateYear}-%")
+            ->orderByDesc('id')
+            ->first();
+        $nextRbvNum = 1;
+        if ($lastRbv && preg_match('/(\d+)$/', $lastRbv->voucher_no, $m)) {
+            $nextRbvNum = ((int) $m[1]) + 1;
+        }
+        $nextRbvid = sprintf('RBV-%s-%04d', $rebateYear, $nextRbvNum);
+
         return view('admin_panel.vochers.unified_create', compact(
             'accounts',
             'cashBankAccounts',
@@ -2799,7 +2810,8 @@ class VoucherController extends Controller
             'expenseCategories',
             'nextEvid',
             'nextTvid',
-            'nextItvid'
+            'nextItvid',
+            'nextRbvid'
         ));
     }
 
@@ -3196,6 +3208,53 @@ class VoucherController extends Controller
             }
         }
 
+        // 6. Vendor Rebate Vouchers
+        if ($type === 'all' || $type === 'vendor_rebate') {
+            $rbvQuery = DB::table('vendor_rebate_vouchers as vrv')
+                ->leftJoin('vendors as v', 'v.id', '=', 'vrv.vendor_id')
+                ->whereNull('vrv.deleted_at')
+                ->where('vrv.status', 'posted');
+
+            if ($fromDate) {
+                $rbvQuery->whereDate('vrv.voucher_date', '>=', $fromDate);
+            }
+            if ($toDate) {
+                $rbvQuery->whereDate('vrv.voucher_date', '<=', $toDate);
+            }
+            if ($partyType && $partyType !== 'vendor') {
+                // Only vendors have rebate vouchers
+                $rbvQuery->whereRaw('1 = 0');
+            }
+            if ($minAmount !== null && $minAmount !== '') {
+                $rbvQuery->where('vrv.total_rebate', '>=', (float) $minAmount);
+            }
+            if ($maxAmount !== null && $maxAmount !== '') {
+                $rbvQuery->where('vrv.total_rebate', '<=', (float) $maxAmount);
+            }
+
+            $rbvList = $rbvQuery->select('vrv.*', 'v.name as vendor_name')->orderBy('vrv.id', 'desc')->get();
+            $canDeleteRebate = $user && ($user->can('all.vouchers.delete') || $user->can('vouchers.create') || $user->can('payment.voucher.delete'));
+
+            foreach ($rbvList as $rbv) {
+                $records->push([
+                    'id' => $rbv->id,
+                    'voucher_no' => $rbv->voucher_no,
+                    'type_label' => 'Vendor Rebate',
+                    'source' => 'vendor_rebate',
+                    'date' => $rbv->voucher_date ? date('Y-m-d', strtotime($rbv->voucher_date)) : '-',
+                    'party_name' => $rbv->vendor_name ?: ('Vendor #' . $rbv->vendor_id),
+                    'party_type_label' => 'Vendor',
+                    'detail' => ($rbv->items_count ?? 0) . ' item(s) rebated',
+                    'amount' => (float) $rbv->total_rebate,
+                    'remarks' => $rbv->remarks ?: '-',
+                    'print_url' => route('vendor_rebate_vouchers.print', $rbv->id),
+                    'delete_url' => $canDeleteRebate ? route('vendor_rebate_vouchers.destroy', $rbv->id) : null,
+                    'delete_method' => 'DELETE',
+                    'created_at' => $rbv->created_at ?? $rbv->voucher_date,
+                ]);
+            }
+        }
+
         // Global search filtering
         if (!empty($searchValue)) {
             $records = $records->filter(function($item) use ($searchValue) {
@@ -3216,6 +3275,7 @@ class VoucherController extends Controller
         $totalPaymentOut = $records->where('source', 'payment_out')->sum('amount');
         $totalPartyTransfer = $records->where('source', 'party_transfer')->sum('amount');
         $totalInternalTransfer = $records->where('source', 'internal_transfer')->sum('amount');
+        $totalVendorRebate = $records->where('source', 'vendor_rebate')->sum('amount');
 
         // Sort records by date descending
         $sorted = $records->sortByDesc(function($item) {
@@ -3244,6 +3304,7 @@ class VoucherController extends Controller
                 'total_payment_out' => $totalPaymentOut,
                 'total_party_transfer' => $totalPartyTransfer,
                 'total_internal_transfer' => $totalInternalTransfer,
+                'total_vendor_rebate' => $totalVendorRebate,
             ]
         ]);
     }
