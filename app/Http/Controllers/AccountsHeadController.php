@@ -7,6 +7,7 @@ use App\Models\AccountHead;
 use App\Models\AccountHistory;
 use App\Models\JournalEntry;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class AccountsHeadController extends Controller
 {
@@ -94,41 +95,67 @@ class AccountsHeadController extends Controller
         $oldCurrent = (float) $account->current_balance;
         $newCurrent = (float) $request->current_balance;
 
-        $account->title = $request->title;
-        $account->head_id = $request->head_id;
-        $account->type = $request->type;
-        $account->opening_balance = $newOpening;
-        $account->current_balance = $newCurrent;
-        $account->status = $request->has('status') ? 1 : 0;
+        DB::transaction(function () use ($request, $account, $oldOpening, $newOpening, $oldCurrent, $newCurrent) {
+            $account->title = $request->title;
+            $account->head_id = $request->head_id;
+            $account->type = $request->type;
+            $account->opening_balance = $newOpening;
+            $account->current_balance = $newCurrent;
+            $account->status = $request->has('status') ? 1 : 0;
 
-        $account->save();
+            $account->save();
 
-        // Create detailed audit log entry if opening balance, current balance changed or note provided
-        if ($oldOpening != $newOpening || $oldCurrent != $newCurrent || $request->filled('note')) {
-            $user = auth()->user();
+            // Calculate whether journal entries + opening_balance match the requested current_balance
+            $totalDebits = (float) JournalEntry::where('account_id', $account->id)->sum('debit');
+            $totalCredits = (float) JournalEntry::where('account_id', $account->id)->sum('credit');
+            $journalCalculated = $newOpening + $totalDebits - $totalCredits;
+            $journalDiff = round($newCurrent - $journalCalculated, 2);
 
-            $noteParts = [];
-            if ($oldCurrent != $newCurrent) {
-                $diff = $newCurrent - $oldCurrent;
-                $diffStr = ($diff >= 0 ? '+' : '') . number_format($diff, 2);
-                $noteParts[] = "Current Balance: Rs " . number_format($oldCurrent, 2) . " -> Rs " . number_format($newCurrent, 2) . " (Diff: " . $diffStr . ")";
+            // Create detailed audit log entry if opening balance, current balance changed, note provided, or journal adjustment needed
+            if ($oldOpening != $newOpening || $oldCurrent != $newCurrent || $request->filled('note') || abs($journalDiff) >= 0.01) {
+                $user = auth()->user();
+
+                $noteParts = [];
+                if ($oldCurrent != $newCurrent) {
+                    $diff = $newCurrent - $oldCurrent;
+                    $diffStr = ($diff >= 0 ? '+' : '') . number_format($diff, 2);
+                    $noteParts[] = "Current Balance: Rs " . number_format($oldCurrent, 2) . " -> Rs " . number_format($newCurrent, 2) . " (Diff: " . $diffStr . ")";
+                }
+                if ($oldOpening != $newOpening) {
+                    $noteParts[] = "Opening: Rs " . number_format($oldOpening, 2) . " -> Rs " . number_format($newOpening, 2);
+                }
+                if ($request->filled('note')) {
+                    $noteParts[] = "Reason: " . $request->note;
+                }
+                if (empty($noteParts) && abs($journalDiff) >= 0.01) {
+                    $noteParts[] = "Ledger balance synced to Rs " . number_format($newCurrent, 2);
+                }
+
+                $history = AccountHistory::create([
+                    'account_id' => $account->id,
+                    'old_balance' => $oldCurrent,
+                    'new_balance' => $newCurrent,
+                    'user_id' => $user ? $user->id : null,
+                    'user_name' => $user ? $user->name : 'User',
+                    'note' => implode(' | ', $noteParts),
+                ]);
+
+                // Record adjustment journal entry so Ledger and Balance Sheet reflect the updated current_balance
+                if (abs($journalDiff) >= 0.01) {
+                    JournalEntry::create([
+                        'source_type' => AccountHistory::class,
+                        'source_id'   => $history->id,
+                        'account_id'  => $account->id,
+                        'entry_date'  => now()->toDateString(),
+                        'debit'       => $journalDiff > 0 ? $journalDiff : 0,
+                        'credit'      => $journalDiff < 0 ? abs($journalDiff) : 0,
+                        'description' => $request->filled('note')
+                            ? 'Manual Balance Adjustment: ' . $request->note
+                            : 'Manual Balance Adjustment (Chart of Accounts Edit)',
+                    ]);
+                }
             }
-            if ($oldOpening != $newOpening) {
-                $noteParts[] = "Opening: Rs " . number_format($oldOpening, 2) . " -> Rs " . number_format($newOpening, 2);
-            }
-            if ($request->filled('note')) {
-                $noteParts[] = "Reason: " . $request->note;
-            }
-
-            AccountHistory::create([
-                'account_id' => $account->id,
-                'old_balance' => $oldCurrent,
-                'new_balance' => $newCurrent,
-                'user_id' => $user ? $user->id : null,
-                'user_name' => $user ? $user->name : 'User',
-                'note' => implode(' | ', $noteParts),
-            ]);
-        }
+        });
 
         return back()->with('success', 'Account "' . $account->title . '" ledger balance updated successfully!');
     }
