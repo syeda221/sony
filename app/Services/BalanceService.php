@@ -1084,7 +1084,7 @@ class BalanceService
         if (!$officer) return 0.0;
 
         $query = \App\Models\Sale::with(['items.product', 'returns.items'])
-            ->whereNotIn('sale_status', ['cancelled'])
+            ->whereNotIn('sale_status', ['cancelled', 'quotation'])
             ->where(function($q) use ($officerId) {
                 $q->where('sales_officer_id', $officerId)
                   ->orWhere(function($sub) use ($officerId) {

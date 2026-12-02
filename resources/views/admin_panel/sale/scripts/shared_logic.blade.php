@@ -183,7 +183,7 @@
                         term: params.term || '',
                         page: params.page || 1,
                         warehouse_id: rowWh || headerWh || "{{ auth()->user()->warehouse_id ?? 1 }}",
-                        only_in_stock: 1
+                        only_in_stock: 0
                     };
                 },
                 processResults: function(data, params) {

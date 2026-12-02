@@ -1947,7 +1947,8 @@ class ReportingController extends Controller
                 // Fetch all sales and returns for this product to distribute
                 $saleQuery = DB::table('sale_items')
                     ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
-                    ->where('sale_items.product_id', $product->id);
+                    ->where('sale_items.product_id', $product->id)
+                    ->whereIn('sales.sale_status', ['posted', 'returned']);
                 
                 if ($start && $end) {
                     $saleQuery->whereBetween('sales.created_at', [$start, $end]);
@@ -2225,7 +2226,8 @@ class ReportingController extends Controller
                 // Product has no variants: specific identification + average cost
                 $saleQuery = DB::table('sale_items')
                     ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
-                    ->where('sale_items.product_id', $product->id);
+                    ->where('sale_items.product_id', $product->id)
+                    ->whereIn('sales.sale_status', ['posted', 'returned']);
                 
                 if ($start && $end) {
                     $saleQuery->whereBetween('sales.created_at', [$start, $end]);
@@ -2370,7 +2372,8 @@ class ReportingController extends Controller
         // 2b. Manual Products P&L
         $manualSaleQuery = DB::table('sale_items')
             ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
-            ->where('sale_items.is_manual', 1);
+            ->where('sale_items.is_manual', 1)
+            ->whereIn('sales.sale_status', ['posted', 'returned']);
 
         if ($start && $end) {
             $manualSaleQuery->whereBetween('sales.created_at', [$start, $end]);
@@ -2474,7 +2477,8 @@ class ReportingController extends Controller
         foreach ($allCustomers as $customer) {
             $custSaleQuery = DB::table('sale_items')
                 ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
-                ->where('sales.customer_id', $customer->id);
+                ->where('sales.customer_id', $customer->id)
+                ->whereIn('sales.sale_status', ['posted', 'returned']);
 
             if ($start && $end) {
                 $custSaleQuery->whereBetween('sales.created_at', [$start, $end]);
@@ -2577,6 +2581,7 @@ class ReportingController extends Controller
                 ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
                 ->leftJoin('products', 'products.id', '=', 'sale_items.product_id')
                 ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
+                ->whereIn('sales.sale_status', ['posted', 'returned'])
                 ->whereNotNull('sale_items.serials')
                 ->where('sale_items.serials', '!=', '')
                 ->where('sale_items.serials', '!=', '[]');
@@ -2694,7 +2699,8 @@ class ReportingController extends Controller
         }
 
         // 5. Total Discounts and Gross Sales Calculation (Overall discount + Line items + Web)
-        $salesDiscountQuery = DB::table('sales');
+        $salesDiscountQuery = DB::table('sales')
+            ->whereIn('sale_status', ['posted', 'returned']);
         if ($start && $end) {
             $salesDiscountQuery->whereBetween('created_at', [$start, $end]);
         }
@@ -2704,7 +2710,8 @@ class ReportingController extends Controller
         $totalOrderDiscount = (float) $salesDiscountQuery->sum('total_extradiscount');
 
         $itemDiscountQuery = DB::table('sale_items')
-            ->join('sales', 'sales.id', '=', 'sale_items.sale_id');
+            ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
+            ->whereIn('sales.sale_status', ['posted', 'returned']);
         if ($start && $end) {
             $itemDiscountQuery->whereBetween('sales.created_at', [$start, $end]);
         }
