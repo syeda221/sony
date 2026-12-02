@@ -912,6 +912,9 @@ class ReportingController extends Controller
                             $missingCount = max(0, (float)$balance - $availSerials->count());
                             $stockValue = $foundCost + ($missingCount * $averagePrice);
                             $averagePrice = $balance > 0 ? round($stockValue / $balance, 2) : $averagePrice;
+                        } elseif ($productRebate > 0 && !$rebateAssignedForProduct) {
+                            $stockValue = max(0, $stockValue - $productRebate);
+                            $averagePrice = $balance > 0 ? round($stockValue / $balance, 2) : $averagePrice;
                         }
                     } elseif ($product->tracking_type === 'batch') {
                         $bQuery = \App\Models\ProductBatch::where('product_id', $product->id)->where('qty', '>', 0);
@@ -933,6 +936,9 @@ class ReportingController extends Controller
                                 $stockValue = max(0, $stockValue - $productRebate);
                             }
                             $averagePrice = $balance > 0 ? round($stockValue / $balance, 2) : $averagePrice;
+                        } elseif ($productRebate > 0 && !$rebateAssignedForProduct) {
+                            $stockValue = max(0, $stockValue - $productRebate);
+                            $averagePrice = $balance > 0 ? round($stockValue / $balance, 2) : $averagePrice;
                         }
                     } elseif ($balance > 0) {
                         $costService = app(\App\Services\InventoryCostService::class);
@@ -947,6 +953,9 @@ class ReportingController extends Controller
                             $stockValue = (abs($balance - $perpetual['qty']) < 0.0001 && (!$warehouseId || $warehouseId === 'all'))
                                 ? $perpetual['value']
                                 : ($balance * $averagePrice);
+                        } elseif ($productRebate > 0 && !$rebateAssignedForProduct) {
+                            $stockValue = max(0, $stockValue - $productRebate);
+                            $averagePrice = $balance > 0 ? round($stockValue / $balance, 2) : $averagePrice;
                         }
                     }
                     $grandTotalValue += $stockValue;
@@ -1106,6 +1115,9 @@ class ReportingController extends Controller
                         $missingCount = max(0, (float)$balance - $availSerials->count());
                         $stockValue = $foundCost + ($missingCount * $averagePrice);
                         $averagePrice = $balance > 0 ? round($stockValue / $balance, 2) : $averagePrice;
+                    } elseif ($productRebate > 0) {
+                        $stockValue = max(0, $stockValue - $productRebate);
+                        $averagePrice = $balance > 0 ? round($stockValue / $balance, 2) : $averagePrice;
                     }
                 } elseif ($product->tracking_type === 'batch') {
                     $bQuery = \App\Models\ProductBatch::where('product_id', $product->id)->where('qty', '>', 0);
@@ -1119,6 +1131,9 @@ class ReportingController extends Controller
                             $stockValue = max(0, $stockValue - $productRebate);
                         }
                         $averagePrice = $balance > 0 ? round($stockValue / $balance, 2) : $averagePrice;
+                    } elseif ($productRebate > 0) {
+                        $stockValue = max(0, $stockValue - $productRebate);
+                        $averagePrice = $balance > 0 ? round($stockValue / $balance, 2) : $averagePrice;
                     }
                 } elseif ($balance > 0) {
                     $costService = app(\App\Services\InventoryCostService::class);
@@ -1128,6 +1143,9 @@ class ReportingController extends Controller
                         $stockValue = (abs($balance - $perpetual['qty']) < 0.0001 && (!$warehouseId || $warehouseId === 'all'))
                             ? $perpetual['value']
                             : ($balance * $averagePrice);
+                    } elseif ($productRebate > 0) {
+                        $stockValue = max(0, $stockValue - $productRebate);
+                        $averagePrice = $balance > 0 ? round($stockValue / $balance, 2) : $averagePrice;
                     }
                 }
                 $grandTotalValue  += $stockValue;
@@ -1419,8 +1437,8 @@ class ReportingController extends Controller
                             }
                         }
 
-                        // Sync product_batches cost_price only when missing or resolved from exact purchase batch cost
-                        if ($batchCost > 0 && !empty($b->id) && abs((float)($b->cost_price ?? 0) - $batchCost) > 0.001 && ($hasExactBatchCost || (float)($b->cost_price ?? 0) <= 0)) {
+                        // Sync product_batches cost_price only when missing (<= 0)
+                        if ($batchCost > 0 && !empty($b->id) && (float)($b->cost_price ?? 0) <= 0) {
                             try {
                                 DB::table('product_batches')->where('id', $b->id)->update(['cost_price' => $batchCost]);
                             } catch (\Throwable $e) {}
