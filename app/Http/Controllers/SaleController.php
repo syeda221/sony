@@ -2541,14 +2541,16 @@ class SaleController extends Controller
                         ->update(['status' => 'sold']);
                 } elseif ($item->product && $item->product->tracking_type === 'serial' && $qtyPieces > 0) {
                     $needCount = (int) ceil($qtyPieces);
-                    $availSerialIds = \App\Models\ProductSerial::where('product_id', $item->product_id)
+                    $availSerials = \App\Models\ProductSerial::where('product_id', $item->product_id)
                         ->where('warehouse_id', $targetWhId)
                         ->where('status', 'available')
                         ->orderBy('id', 'asc')
                         ->limit($needCount)
-                        ->pluck('id');
-                    if ($availSerialIds->isNotEmpty()) {
-                        \App\Models\ProductSerial::whereIn('id', $availSerialIds)->update(['status' => 'sold']);
+                        ->get(['id', 'serial_number']);
+                    if ($availSerials->isNotEmpty()) {
+                        \App\Models\ProductSerial::whereIn('id', $availSerials->pluck('id'))->update(['status' => 'sold']);
+                        $item->serials = json_encode($availSerials->pluck('serial_number')->values()->all());
+                        $item->save();
                     }
                 }
             } elseif ($type === 'in' || $type === 'return') {
@@ -2571,22 +2573,52 @@ class SaleController extends Controller
                     'updated_at' => now(),
                 ]);
 
-                // Restore Batch quantity if specified
+                // Restore Batch quantity if specified, or restore to warehouse batch
                 if (!empty($item->batch_id)) {
                     \App\Models\ProductBatch::where('id', $item->batch_id)->increment('qty', $qtyPieces);
                 } elseif (!empty($item->batch_no)) {
                     \App\Models\ProductBatch::where('product_id', $item->product_id)
+                        ->where('warehouse_id', $targetWhId)
                         ->where('batch_no', $item->batch_no)
                         ->increment('qty', $qtyPieces);
+                } elseif ($item->product && $item->product->tracking_type === 'batch' && $qtyPieces > 0) {
+                    $targetBatch = \App\Models\ProductBatch::where('product_id', $item->product_id)
+                        ->where('warehouse_id', $targetWhId)
+                        ->orderBy('updated_at', 'desc')
+                        ->orderBy('id', 'desc')
+                        ->first();
+                    if ($targetBatch) {
+                        $targetBatch->increment('qty', $qtyPieces);
+                    }
                 }
 
-                // Restore Serials status to 'available' if specified
+                // Restore Serials status to 'available' (explicit or FIFO fallback)
+                $serialList = [];
                 if (!empty($item->serials)) {
-                    $serialList = is_array($item->serials) ? $item->serials : json_decode($item->serials, true);
-                    if (is_array($serialList) && count($serialList) > 0) {
-                        \App\Models\ProductSerial::where('product_id', $item->product_id)
-                            ->whereIn('serial_number', $serialList)
-                            ->update(['status' => 'available']);
+                    $decoded = is_array($item->serials) ? $item->serials : json_decode($item->serials, true);
+                    if (is_string($decoded)) {
+                        $decoded = json_decode($decoded, true);
+                    }
+                    if (is_array($decoded)) {
+                        $serialList = array_values(array_filter(array_map(fn ($v) => trim((string) $v), $decoded)));
+                    }
+                }
+
+                if (count($serialList) > 0) {
+                    \App\Models\ProductSerial::where('product_id', $item->product_id)
+                        ->whereIn('serial_number', $serialList)
+                        ->update(['status' => 'available']);
+                } elseif ($item->product && ($item->product->tracking_type === 'serial' || \App\Models\ProductSerial::where('product_id', $item->product_id)->exists()) && $qtyPieces > 0) {
+                    $needCount = (int) ceil($qtyPieces);
+                    $soldSerialIds = \App\Models\ProductSerial::where('product_id', $item->product_id)
+                        ->where('warehouse_id', $targetWhId)
+                        ->where('status', 'sold')
+                        ->orderBy('updated_at', 'desc')
+                        ->orderBy('id', 'desc')
+                        ->limit($needCount)
+                        ->pluck('id');
+                    if ($soldSerialIds->isNotEmpty()) {
+                        \App\Models\ProductSerial::whereIn('id', $soldSerialIds)->update(['status' => 'available']);
                     }
                 }
             }
@@ -3338,8 +3370,8 @@ class SaleController extends Controller
 
         DB::beginTransaction();
         try {
-            // If posted or returned, safely rollback stock, accounting entries, and customer ledger
-            if (in_array($sale->sale_status, ['posted', 'returned'])) {
+            // If posted, returned, or legacy null status with stock movement, safely rollback stock, accounting entries, and customer ledger
+            if (in_array($sale->sale_status, ['posted', 'returned']) || ($sale->sale_status === null && DB::table('stock_movements')->where('ref_id', $sale->id)->where('ref_type', 'sale')->exists())) {
                 $this->rollbackPostedSale($sale);
             }
 

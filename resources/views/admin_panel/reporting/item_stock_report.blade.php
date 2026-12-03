@@ -326,6 +326,7 @@
                                         <th class="text-center">Status</th>
                                         <th>Date Registered</th>
                                         <th>Remarks</th>
+                                        <th>Invoice</th>
                                     </tr>
                                 </thead>
                                 <tbody id="serialsTableBody">
@@ -458,10 +459,12 @@
                                 <th>Cost Price</th>
                                 <th class="text-center">Status</th>
                                 <th>Added Date</th>
+                                <th>Remarks</th>
+                                <th>Invoice</th>
                             </tr>
                         </thead>
                         <tbody id="remainingSerialsTableBody">
-                            <tr><td colspan="10" class="text-center py-4 text-muted">Loading...</td></tr>
+                            <tr><td colspan="12" class="text-center py-4 text-muted">Loading...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -551,7 +554,7 @@ $(document).ready(function() {
         $('#searchRemainingSerialsInput').val('');
         $('#remainingSerialsCountHelper').text('');
         $('#remainingSerialsBadges').html('');
-        $('#remainingSerialsTableBody').html('<tr><td colspan="10" class="text-center py-4 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Loading remaining serial numbers...</td></tr>');
+        $('#remainingSerialsTableBody').html('<tr><td colspan="12" class="text-center py-4 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Loading remaining serial numbers...</td></tr>');
 
         $('#productRemainingSerialsModal').modal('show');
 
@@ -560,7 +563,7 @@ $(document).ready(function() {
             type: "GET",
             success: function (res) {
                 if (!res.success) {
-                    $('#remainingSerialsTableBody').html('<tr><td colspan="10" class="text-center py-4 text-danger">Could not fetch serial numbers.</td></tr>');
+                    $('#remainingSerialsTableBody').html('<tr><td colspan="12" class="text-center py-4 text-danger">Could not fetch serial numbers.</td></tr>');
                     return;
                 }
 
@@ -599,6 +602,13 @@ $(document).ready(function() {
                                <small class="text-success d-block" style="font-size:.68rem;">(-Rs ${rebVal.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})} Reb)</small>`
                             : `Rs ${costVal.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}`;
 
+                        let safeRemarks = $('<div>').text(s.remarks || '-').html();
+                        let saleInvHtml = (s.sale_invoice_no && s.sale_invoice_no !== '-')
+                            ? (s.sale_id
+                                ? `<a href="/sales/${s.sale_id}/invoice" target="_blank" class="badge bg-danger text-white text-decoration-none">${$('<div>').text(s.sale_invoice_no).html()}</a>`
+                                : `<span class="badge bg-danger text-white">${$('<div>').text(s.sale_invoice_no).html()}</span>`)
+                            : '<span class="text-muted">-</span>';
+
                         tbody.append(`
                             <tr data-serial-row="1">
                                 <td class="ps-4 text-muted" style="font-size:.75rem;">${i + 1}</td>
@@ -611,15 +621,17 @@ $(document).ready(function() {
                                 <td class="fw-bold text-dark">${costHtml}</td>
                                 <td class="text-center"><span class="badge bg-success px-2 py-1"><i class="fas fa-check-circle me-1"></i> Remaining</span></td>
                                 <td class="text-muted" style="font-size:.78rem;">${s.created_at || '-'}</td>
+                                <td class="text-muted small">${safeRemarks}</td>
+                                <td>${saleInvHtml}</td>
                             </tr>
                         `);
                     });
                 } else {
-                    tbody.html('<tr><td colspan="10" class="text-center py-4 text-muted"><i class="fas fa-info-circle me-1"></i> No remaining serial numbers in stock for this product.</td></tr>');
+                    tbody.html('<tr><td colspan="12" class="text-center py-4 text-muted"><i class="fas fa-info-circle me-1"></i> No remaining serial numbers in stock for this product.</td></tr>');
                 }
             },
             error: function () {
-                $('#remainingSerialsTableBody').html('<tr><td colspan="10" class="text-center py-4 text-danger">Error fetching serial numbers.</td></tr>');
+                $('#remainingSerialsTableBody').html('<tr><td colspan="12" class="text-center py-4 text-danger">Error fetching serial numbers.</td></tr>');
             }
         });
     });
@@ -953,7 +965,7 @@ $(document).ready(function() {
         $('#tab-serials').addClass('show active').show();
 
         // Loading spinners
-        $('#serialsTableBody').html('<tr><td colspan="8" class="text-center py-4 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Loading serial numbers...</td></tr>');
+        $('#serialsTableBody').html('<tr><td colspan="10" class="text-center py-4 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Loading serial numbers...</td></tr>');
         $('#batchesTableBody').html('<tr><td colspan="9" class="text-center py-4 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Loading batch details...</td></tr>');
         $('#warehouseTableBody').html('<tr><td colspan="5" class="text-center py-4 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Loading warehouse stock...</td></tr>');
         $('#historyModalBody').html('<tr><td colspan="5" class="text-center py-4 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Loading movement timeline...</td></tr>');
@@ -1027,6 +1039,12 @@ $(document).ready(function() {
                                <small class="text-success d-block" style="font-size:.68rem;">(-Rs ${sRebVal.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})} Reb)</small>`
                             : `Rs ${sCostVal.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2})}`;
 
+                        let saleInvHtml = (s.sale_invoice_no && s.sale_invoice_no !== '-')
+                            ? (s.sale_id
+                                ? `<a href="/sales/${s.sale_id}/invoice" target="_blank" class="badge bg-danger text-white text-decoration-none">${$('<div>').text(s.sale_invoice_no).html()}</a>`
+                                : `<span class="badge bg-danger text-white">${$('<div>').text(s.sale_invoice_no).html()}</span>`)
+                            : '<span class="text-muted">-</span>';
+
                         sTbody.append(`
                             <tr>
                                 <td class="ps-4 text-muted" style="font-size:.75rem;">${i + 1}</td>
@@ -1038,11 +1056,12 @@ $(document).ready(function() {
                                 <td class="text-center">${stBadge}</td>
                                 <td class="text-muted" style="font-size:.78rem;">${s.created_at}</td>
                                 <td class="text-muted small">${s.remarks}</td>
+                                <td>${saleInvHtml}</td>
                             </tr>
                         `);
                     });
                 } else {
-                    sTbody.html('<tr><td colspan="9" class="text-center py-4 text-muted"><i class="fas fa-info-circle me-1"></i> No serial numbers registered for this item.</td></tr>');
+                    sTbody.html('<tr><td colspan="10" class="text-center py-4 text-muted"><i class="fas fa-info-circle me-1"></i> No serial numbers registered for this item.</td></tr>');
                 }
 
                 // 2. Batches

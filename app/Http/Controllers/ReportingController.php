@@ -1532,6 +1532,34 @@ class ReportingController extends Controller
                             ->toArray();
                     }
 
+                    // Map sold serial numbers to their latest posted/returned sale invoice
+                    $serialSaleInvoiceMap = [];
+                    $saleSerialRows = DB::table('sale_items as si')
+                        ->join('sales as sa', 'sa.id', '=', 'si.sale_id')
+                        ->where('si.product_id', $productId)
+                        ->whereIn('sa.sale_status', ['posted', 'returned'])
+                        ->whereNotNull('si.serials')
+                        ->orderBy('sa.id', 'asc')
+                        ->select('sa.id as sale_id', 'sa.invoice_no', 'si.serials')
+                        ->get();
+                    foreach ($saleSerialRows as $ssr) {
+                        $decodedSn = json_decode($ssr->serials, true);
+                        if (is_string($decodedSn)) {
+                            $decodedSn = json_decode($decodedSn, true);
+                        }
+                        if (is_array($decodedSn)) {
+                            foreach ($decodedSn as $snItem) {
+                                $snKey = trim((string) $snItem);
+                                if ($snKey !== '') {
+                                    $serialSaleInvoiceMap[$snKey] = [
+                                        'sale_id' => $ssr->sale_id,
+                                        'invoice_no' => $ssr->invoice_no ?: ('#' . $ssr->sale_id),
+                                    ];
+                                }
+                            }
+                        }
+                    }
+
                     $serials = DB::table('product_serials as s')
                         ->leftJoin('warehouses as w', 'w.id', '=', 's.warehouse_id')
                         ->leftJoin('product_batches as b', 'b.id', '=', 's.batch_id')
@@ -1545,7 +1573,7 @@ class ReportingController extends Controller
                         )
                         ->orderBy('s.created_at', 'desc')
                         ->get()
-                        ->map(function ($s) use ($productId, $serialCostMap, $serialInvoiceMap, $serialVendorMap, $serialRebates, $productAvgPurchCost, $productPurchPrice) {
+                        ->map(function ($s) use ($productId, $serialCostMap, $serialInvoiceMap, $serialVendorMap, $serialRebates, $serialSaleInvoiceMap, $productAvgPurchCost, $productPurchPrice) {
                             $expDate = $s->expiry_date ?? null;
                             if (empty($expDate) && !empty($s->batch_no)) {
                                 $saleExp = DB::table('sale_items')
@@ -1592,19 +1620,25 @@ class ReportingController extends Controller
                                 $remarks = 'Purchased on ' . $invNo;
                             }
 
+                            $saleInvInfo = ($cleanSn !== '' && strtolower($s->status ?? '') === 'sold')
+                                ? ($serialSaleInvoiceMap[$cleanSn] ?? null)
+                                : null;
+
                             return [
-                                'id'             => $s->id ?? 0,
-                                'serial_number'  => $s->serial_number ?? '-',
-                                'batch_no'       => $s->batch_no ?? '-',
-                                'variant_key'    => $s->variant_key ?? '-',
-                                'warehouse_name' => $s->warehouse_name ?? 'Main Stock',
-                                'vendor_name'    => $vendorName ?: '-',
-                                'status'         => strtolower($s->status ?? 'available'),
-                                'cost_price'     => (float) $cost,
-                                'rebate_amount'  => $rebateAmt,
-                                'expiry_date'    => !empty($expDate) ? date('d M Y', strtotime($expDate)) : '-',
-                                'remarks'        => $remarks,
-                                'created_at'     => !empty($s->created_at) ? date('d M Y h:i A', strtotime($s->created_at)) : '-',
+                                'id'              => $s->id ?? 0,
+                                'serial_number'   => $s->serial_number ?? '-',
+                                'batch_no'        => $s->batch_no ?? '-',
+                                'variant_key'     => $s->variant_key ?? '-',
+                                'warehouse_name'  => $s->warehouse_name ?? 'Main Stock',
+                                'vendor_name'     => $vendorName ?: '-',
+                                'status'          => strtolower($s->status ?? 'available'),
+                                'cost_price'      => (float) $cost,
+                                'rebate_amount'   => $rebateAmt,
+                                'expiry_date'     => !empty($expDate) ? date('d M Y', strtotime($expDate)) : '-',
+                                'remarks'         => $remarks,
+                                'sale_invoice_no' => $saleInvInfo['invoice_no'] ?? '-',
+                                'sale_id'         => $saleInvInfo['sale_id'] ?? null,
+                                'created_at'      => !empty($s->created_at) ? date('d M Y h:i A', strtotime($s->created_at)) : '-',
                             ];
                         });
                 } catch (\Exception $e) {
