@@ -86,6 +86,11 @@ class WarehouseStockSyncService
             }
         }
 
+        // 4. Check for orphaned 'sold' serials whose sale invoice was deleted
+        if (! $needsSync && ! empty($this->getOrphanedSoldSerialIds())) {
+            $needsSync = true;
+        }
+
         if ($needsSync) {
             $this->syncAll();
             return true;
@@ -108,7 +113,15 @@ class WarehouseStockSyncService
                 'synced_batch_rows' => 0,
                 'synced_simple_rows' => 0,
                 'cleaned_draft_serials' => 0,
+                'restored_orphaned_sold_serials' => 0,
             ];
+
+            // 0b. Restore orphaned 'sold' serials whose sale invoice was deleted
+            $orphanedSoldIds = $this->getOrphanedSoldSerialIds();
+            if (! empty($orphanedSoldIds)) {
+                ProductSerial::whereIn('id', $orphanedSoldIds)->update(['status' => 'available']);
+                $stats['restored_orphaned_sold_serials'] = count($orphanedSoldIds);
+            }
 
             // 0. Clean up phantom available serials created by unapproved draft purchases
             if (Schema::hasTable('product_serials') && Schema::hasTable('purchases')) {
@@ -298,6 +311,92 @@ class WarehouseStockSyncService
 
             return $stats;
         });
+    }
+
+    /**
+     * Find product_serials rows with status='sold' that are no longer backed by any
+     * posted/returned sale_items (e.g. from a deleted sale invoice).
+     *
+     * @return array<int>
+     */
+    private function getOrphanedSoldSerialIds(): array
+    {
+        if (! Schema::hasTable('product_serials') || ! Schema::hasTable('sale_items') || ! Schema::hasTable('sales')) {
+            return [];
+        }
+
+        $soldSerials = ProductSerial::where('status', 'sold')
+            ->orderBy('id', 'asc')
+            ->get(['id', 'product_id', 'serial_number']);
+
+        if ($soldSerials->isEmpty()) {
+            return [];
+        }
+
+        $soldProductIds = $soldSerials->pluck('product_id')->unique()->values()->all();
+
+        $saleItems = DB::table('sale_items as si')
+            ->join('sales as s', 's.id', '=', 'si.sale_id')
+            ->whereIn('si.product_id', $soldProductIds)
+            ->whereIn('s.sale_status', ['posted', 'returned'])
+            ->where(function ($q) {
+                $q->whereNull('si.is_manual')->orWhere('si.is_manual', 0);
+            })
+            ->select('si.product_id', 'si.serials', 'si.total_pieces', 'si.qty')
+            ->get();
+
+        $explicitSoldByProduct = [];
+        $unassignedQtyByProduct = [];
+
+        foreach ($saleItems as $si) {
+            $pid = (int) $si->product_id;
+            $decoded = [];
+            if (! empty($si->serials)) {
+                $d = json_decode($si->serials, true);
+                if (is_string($d)) {
+                    $d = json_decode($d, true);
+                }
+                if (is_array($d)) {
+                    $decoded = array_values(array_filter(array_map(fn ($v) => trim((string) $v), $d)));
+                }
+            }
+
+            if (count($decoded) > 0) {
+                foreach ($decoded as $sn) {
+                    $explicitSoldByProduct[$pid][$sn] = true;
+                }
+            } else {
+                $qty = (float) ($si->total_pieces > 0 ? $si->total_pieces : $si->qty);
+                $unassignedQtyByProduct[$pid] = ($unassignedQtyByProduct[$pid] ?? 0.0) + max(0.0, $qty);
+            }
+        }
+
+        $orphanedIds = [];
+        $grouped = $soldSerials->groupBy('product_id');
+
+        foreach ($grouped as $pid => $rows) {
+            $pid = (int) $pid;
+            $explicitMap = $explicitSoldByProduct[$pid] ?? [];
+            $unassignedAllowed = (int) ceil($unassignedQtyByProduct[$pid] ?? 0.0);
+
+            $unmatched = [];
+            foreach ($rows as $row) {
+                $sn = trim((string) $row->serial_number);
+                if ($sn !== '' && isset($explicitMap[$sn])) {
+                    continue;
+                }
+                $unmatched[] = (int) $row->id;
+            }
+
+            if (count($unmatched) > $unassignedAllowed) {
+                $orphanCount = count($unmatched) - $unassignedAllowed;
+                for ($i = 0; $i < $orphanCount; $i++) {
+                    $orphanedIds[] = $unmatched[$i];
+                }
+            }
+        }
+
+        return $orphanedIds;
     }
 
     /**

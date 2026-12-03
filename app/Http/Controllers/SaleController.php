@@ -3069,6 +3069,13 @@ class SaleController extends Controller
         // 1. Restore Stock (Warehouse stock, batch quantities, and product serials)
         $this->handleStockImpact($sale, 'in');
 
+        $syncService = app(\App\Services\WarehouseStockSyncService::class);
+        foreach ($sale->items as $item) {
+            if (!$item->is_manual && $item->product_id) {
+                $syncService->syncProductStock($item->product_id);
+            }
+        }
+
         // Delete stock movements for this sale (both 'sale' out and 'sale_in' restore records)
         DB::table('stock_movements')
             ->where('ref_id', $sale->id)
