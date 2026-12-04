@@ -621,8 +621,8 @@ class ReportingController extends Controller
                     if ($warehouseId && $warehouseId !== 'all') {
                         $pRetQuery->where('pr.warehouse_id', $warehouseId);
                     }
-                    if ($dateFrom) $pRetQuery->whereDate('pr.created_at', '>=', $dateFrom);
-                    if ($dateTo)   $pRetQuery->whereDate('pr.created_at', '<=', $dateTo);
+                    if ($dateFrom) $pRetQuery->whereRaw('COALESCE(pr.return_date, DATE(pr.created_at)) >= ?', [$dateFrom]);
+                    if ($dateTo)   $pRetQuery->whereRaw('COALESCE(pr.return_date, DATE(pr.created_at)) <= ?', [$dateTo]);
                     $parentPReturned = (float) $pRetQuery->sum('pri.qty');
 
                     // Parent Adjustments
@@ -695,6 +695,7 @@ class ReportingController extends Controller
                     $purchasesQuery = DB::table('purchase_items as pi')
                         ->join('purchases as pur', 'pur.id', '=', 'pi.purchase_id')
                         ->where('pi.product_id', $product->id)
+                        ->whereNull('pur.deleted_at')
                         ->whereIn('pur.status_purchase', ['approved', 'Returned', 'Partial']);
                     if ($warehouseId && $warehouseId !== 'all') {
                         $purchasesQuery->where('pur.warehouse_id', $warehouseId);
@@ -704,9 +705,14 @@ class ReportingController extends Controller
                     $purchasesList = $purchasesQuery->select('pi.qty', 'pi.unit', 'pi.pieces_per_box', 'pi.boxes_qty', 'pi.loose_qty', 'pi.line_total', 'pi.color')->get();
 
                     // Fetch all purchase returns
-                    $pReturnsQuery = DB::table('purchase_return_items as pri')->where('pri.product_id', $product->id);
-                    if ($dateFrom) $pReturnsQuery->whereDate('pri.created_at', '>=', $dateFrom);
-                    if ($dateTo)   $pReturnsQuery->whereDate('pri.created_at', '<=', $dateTo);
+                    $pReturnsQuery = DB::table('purchase_return_items as pri')
+                        ->join('purchase_returns as pr', 'pr.id', '=', 'pri.purchase_return_id')
+                        ->where('pri.product_id', $product->id);
+                    if ($warehouseId && $warehouseId !== 'all') {
+                        $pReturnsQuery->where('pr.warehouse_id', $warehouseId);
+                    }
+                    if ($dateFrom) $pReturnsQuery->whereRaw('COALESCE(pr.return_date, DATE(pr.created_at)) >= ?', [$dateFrom]);
+                    if ($dateTo)   $pReturnsQuery->whereRaw('COALESCE(pr.return_date, DATE(pr.created_at)) <= ?', [$dateTo]);
                     $purchaseReturnsList = $pReturnsQuery->select('pri.qty', 'pri.line_total', 'pri.color')->get();
 
                     // Fetch Stock Adjustments
@@ -1086,8 +1092,8 @@ class ReportingController extends Controller
                 if ($warehouseId && $warehouseId !== 'all') {
                     $pRetQuery->where('pr.warehouse_id', $warehouseId);
                 }
-                if ($dateFrom) $pRetQuery->whereDate('pr.created_at', '>=', $dateFrom);
-                if ($dateTo)   $pRetQuery->whereDate('pr.created_at', '<=', $dateTo);
+                if ($dateFrom) $pRetQuery->whereRaw('COALESCE(pr.return_date, DATE(pr.created_at)) >= ?', [$dateFrom]);
+                if ($dateTo)   $pRetQuery->whereRaw('COALESCE(pr.return_date, DATE(pr.created_at)) <= ?', [$dateTo]);
                 $pReturned = (float) $pRetQuery->sum('pri.qty');
 
                 // Stock Adjustments
@@ -2905,6 +2911,7 @@ class ReportingController extends Controller
 
         // 6B. Purchase Discount Received (Vendor Order Discount as Income in P&L - exclude fully Returned purchases)
         $totalPurchaseDiscount = 0;
+        $totalPurchaseReturnDeduction = 0;
         if ((!$customerId || $customerId === 'all') && (!$productId || $productId === 'all') && (!$categoryId || $categoryId === 'all')) {
             if (\Illuminate\Support\Facades\Schema::hasColumn('purchases', 'order_discount')) {
                 $totalPurchaseDiscount = (float) DB::table('purchases')
@@ -2912,6 +2919,12 @@ class ReportingController extends Controller
                     ->whereNull('deleted_at')
                     ->whereBetween('purchase_date', [$startDateOnly, $endDateOnly])
                     ->sum('order_discount');
+            }
+            if (\Illuminate\Support\Facades\Schema::hasColumn('purchase_returns', 'extra_discount')) {
+                $totalPurchaseReturnDeduction = (float) DB::table('purchase_returns')
+                    ->whereRaw('COALESCE(return_date, DATE(created_at)) >= ?', [$startDateOnly])
+                    ->whereRaw('COALESCE(return_date, DATE(created_at)) <= ?', [$endDateOnly])
+                    ->sum('extra_discount');
             }
         }
 
@@ -2921,7 +2934,7 @@ class ReportingController extends Controller
             $totalSalesOfficerCommission = (float) $balanceService->getTotalSalesOfficerCommissionEarnedBetween($start, $end);
         }
 
-        $netProfit = $totalGrossProfit + $totalIncentiveIncome + $totalPurchaseDiscount - $totalExpenses;
+        $netProfit = $totalGrossProfit + $totalIncentiveIncome + $totalPurchaseDiscount - $totalExpenses - $totalPurchaseReturnDeduction;
 
         return response()->json([
             'products'                   => $productStats,
@@ -4911,6 +4924,7 @@ class ReportingController extends Controller
         $query = DB::table('purchase_items')
             ->join('purchases', 'purchases.id', '=', 'purchase_items.purchase_id')
             ->where('purchase_items.product_id', $productId)
+            ->whereNull('purchases.deleted_at')
             ->whereIn('purchases.status_purchase', ['approved', 'posted', 'Returned', 'Partial']);
 
         if ($warehouseId && $warehouseId !== 'all') {

@@ -64,6 +64,7 @@ class InventoryCostService
         $purchQuery = DB::table('purchase_items as pi')
             ->join('purchases as p', 'p.id', '=', 'pi.purchase_id')
             ->where('pi.product_id', $productId)
+            ->whereNull('p.deleted_at')
             ->whereIn('p.status_purchase', ['approved', 'posted', 'Returned', 'Partial']);
 
         if ($dateLimit) {
@@ -211,10 +212,10 @@ class InventoryCostService
             ->where('pri.product_id', $productId);
 
         if ($dateLimit) {
-            $pRetQuery->whereDate('pr.created_at', '<=', $dateLimit);
+            $pRetQuery->whereRaw('COALESCE(pr.return_date, DATE(pr.created_at)) <= ?', [$dateLimit]);
         }
 
-        $pRetItems = $pRetQuery->select('pri.qty', 'pri.line_total', 'pri.color', 'pr.created_at as pr_created_at')->get();
+        $pRetItems = $pRetQuery->select('pri.qty', 'pri.line_total', 'pri.color', 'pr.return_date', 'pr.created_at as pr_created_at')->get();
 
         foreach ($pRetItems as $prItem) {
             if ($variant !== null && !$this->matchVariant($prItem->color ?? null, $variant)) {
@@ -224,8 +225,10 @@ class InventoryCostService
             if ($pieces <= 0) {
                 continue;
             }
+            $prDate = $prItem->return_date ?: substr((string) $prItem->pr_created_at, 0, 10);
+            $prTime = $prItem->pr_created_at ? substr((string) $prItem->pr_created_at, 11, 8) : '23:59:59';
             $events[] = [
-                'ts' => (string) ($prItem->pr_created_at ?? '1970-01-01 00:00:00'),
+                'ts' => $prDate . ' ' . $prTime,
                 'order' => 4,
                 'type' => 'purchase_return',
                 'qty' => $pieces,

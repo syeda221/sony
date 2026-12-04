@@ -2520,23 +2520,37 @@ class PurchaseController extends Controller
             ->with('items')
             ->get();
         
-        $returnedQtyMap = [];
+        $returnedByPricePool = [];
+        $returnedFallbackPool = [];
         foreach ($pastReturns as $pr) {
             foreach ($pr->items as $prItem) {
-                $key = $prItem->product_id . '_' . ($prItem->color ?? '');
-                if (!isset($returnedQtyMap[$key])) {
-                    $returnedQtyMap[$key] = 0;
-                }
-                $returnedQtyMap[$key] += $prItem->qty;
+                $baseKey = $prItem->product_id . '_' . ($prItem->color ?? '');
+                $priceKey = $baseKey . '_' . number_format((float) ($prItem->price ?? 0), 2, '.', '');
+                $returnedByPricePool[$priceKey] = ($returnedByPricePool[$priceKey] ?? 0) + (float) $prItem->qty;
+                $returnedFallbackPool[$baseKey] = ($returnedFallbackPool[$baseKey] ?? 0) + (float) $prItem->qty;
             }
+        }
+
+        // Preload rebated serial IDs so UI can display effective cost
+        $rebatedSerialCosts = [];
+        if (\Illuminate\Support\Facades\Schema::hasTable('vendor_rebate_voucher_items') && \Illuminate\Support\Facades\Schema::hasTable('vendor_rebate_vouchers')) {
+            $rebatedSerialCosts = DB::table('vendor_rebate_voucher_items as vrvi')
+                ->join('vendor_rebate_vouchers as vrv', 'vrv.id', '=', 'vrvi.vendor_rebate_voucher_id')
+                ->whereNull('vrv.deleted_at')
+                ->where('vrv.status', 'posted')
+                ->whereNotNull('vrvi.product_serial_id')
+                ->groupBy('vrvi.product_serial_id')
+                ->selectRaw('vrvi.product_serial_id, SUM(vrvi.rebate_amount) as total_rebate')
+                ->pluck('total_rebate', 'product_serial_id')
+                ->toArray();
         }
         
         $purchaseItems = [];
         $hasReturnableItems = false;
         
         foreach ($purchase->items as $item) {
-            $key = $item->product_id . '_' . ($item->color ?? '');
-            $alreadyReturned = (float) ($returnedQtyMap[$key] ?? 0);
+            $baseKey = $item->product_id . '_' . ($item->color ?? '');
+            $priceKey = $baseKey . '_' . number_format((float) ($item->price ?? 0), 2, '.', '');
             
             $baseProductName = optional($item->product)->item_name ?? 'Unknown Product';
             $variantNameDisplay = '';
@@ -2621,6 +2635,26 @@ class PurchaseController extends Controller
                 }
             }
 
+            $alreadyReturned = 0.0;
+            if (($returnedByPricePool[$priceKey] ?? 0) > 0) {
+                $alreadyReturned = min($totalPurchasedPieces, (float) $returnedByPricePool[$priceKey]);
+                $returnedByPricePool[$priceKey] -= $alreadyReturned;
+                $returnedFallbackPool[$baseKey] = max(0.0, ($returnedFallbackPool[$baseKey] ?? 0) - $alreadyReturned);
+            } elseif (($returnedFallbackPool[$baseKey] ?? 0) > 0) {
+                // Only use fallback pool if there isn't a price-specific return waiting for another row
+                $otherPriceKeysHaveDemand = false;
+                foreach ($returnedByPricePool as $pk => $pq) {
+                    if (str_starts_with($pk, $baseKey . '_') && $pk !== $priceKey && $pq > 0) {
+                        $otherPriceKeysHaveDemand = true;
+                        break;
+                    }
+                }
+                if (!$otherPriceKeysHaveDemand) {
+                    $alreadyReturned = min($totalPurchasedPieces, (float) $returnedFallbackPool[$baseKey]);
+                    $returnedFallbackPool[$baseKey] -= $alreadyReturned;
+                }
+            }
+
             $remainingPieces = max(0, $totalPurchasedPieces - $alreadyReturned);
             if ($remainingPieces > 0) {
                 $hasReturnableItems = true;
@@ -2634,8 +2668,51 @@ class PurchaseController extends Controller
             } else {
                 $remainingBoxDisplay = (string) $remainingPieces;
             }
+
+            // Gather available serial numbers for serial-tracked items
+            $isSerialProduct = optional($item->product)->tracking_type === 'serial';
+            $availableSerials = [];
+            if ($isSerialProduct && $remainingPieces > 0) {
+                $itemSerialNumbers = is_array($item->serials)
+                    ? $item->serials
+                    : (is_string($item->serials) ? json_decode($item->serials, true) : []);
+                if (is_string($itemSerialNumbers)) {
+                    $itemSerialNumbers = json_decode($itemSerialNumbers, true);
+                }
+                $itemSerialNumbers = is_array($itemSerialNumbers)
+                    ? array_values(array_filter(array_map(fn ($s) => trim((string) $s), $itemSerialNumbers)))
+                    : [];
+
+                $serialQuery = \App\Models\ProductSerial::where('product_id', $item->product_id)
+                    ->where('status', 'available');
+                if (!empty($itemSerialNumbers)) {
+                    $serialQuery->whereIn('serial_number', $itemSerialNumbers);
+                } elseif ($purchase->warehouse_id) {
+                    $serialQuery->where('warehouse_id', $purchase->warehouse_id);
+                }
+
+                $serialRows = $serialQuery->orderBy('id', 'asc')->get();
+                if ($serialRows->isEmpty() && !empty($itemSerialNumbers)) {
+                    $serialRows = \App\Models\ProductSerial::where('product_id', $item->product_id)
+                        ->where('status', 'available')
+                        ->orderBy('id', 'asc')
+                        ->get();
+                }
+
+                $availableSerials = $serialRows->map(function ($sr) use ($rebatedSerialCosts) {
+                    $rebateAmt = (float) ($rebatedSerialCosts[$sr->id] ?? 0);
+                    return [
+                        'id' => $sr->id,
+                        'serial_number' => $sr->serial_number,
+                        'cost_price' => (float) ($sr->cost_price ?? 0),
+                        'has_rebate' => $rebateAmt > 0,
+                        'rebate_amount' => $rebateAmt,
+                    ];
+                })->sortBy(fn ($s) => $s['has_rebate'] ? 1 : 0)->values()->all();
+            }
             
             $purchaseItems[] = [
+                'purchase_item_id' => $item->id,
                 'product_id' => $item->product_id,
                 'item_name' => $itemName,
                 'brand' => optional(optional($item->product)->brand)->name ?? '',
@@ -2644,6 +2721,8 @@ class PurchaseController extends Controller
                 'size_mode' => $sizeMode,
                 'pieces_per_m2' => $item->pieces_per_m2 ?? optional($item->product)->pieces_per_m2 ?? 0,
                 'price' => (float) $item->price,
+                'is_serial' => $isSerialProduct,
+                'available_serials' => $availableSerials,
                 
                 // Qty in Pieces for reliable calculations
                 'original_qty' => $totalPurchasedPieces,
@@ -2740,6 +2819,25 @@ class PurchaseController extends Controller
             $totalItemDiscount = 0;
             $movements = [];
             $now = now();
+            $processedSerialIds = [];
+            $productsToSync = [];
+
+            // Preload posted serial rebates so returned rebated serials adjust AP & Inventory consistently
+            $serialRebateMap = [];
+            if (\Illuminate\Support\Facades\Schema::hasTable('vendor_rebate_voucher_items') && \Illuminate\Support\Facades\Schema::hasTable('vendor_rebate_vouchers')) {
+                $serialRebateMap = DB::table('vendor_rebate_voucher_items as vrvi')
+                    ->join('vendor_rebate_vouchers as vrv', 'vrv.id', '=', 'vrvi.vendor_rebate_voucher_id')
+                    ->whereNull('vrv.deleted_at')
+                    ->where('vrv.status', 'posted')
+                    ->whereNotNull('vrvi.product_serial_id')
+                    ->groupBy('vrvi.product_serial_id')
+                    ->selectRaw('vrvi.product_serial_id, SUM(vrvi.rebate_amount) as total_rebate')
+                    ->pluck('total_rebate', 'product_serial_id')
+                    ->toArray();
+            }
+
+            $purchaseItemIds = (array) ($request->input('purchase_item_id') ?? []);
+            $returnSerialsInput = (array) ($request->input('return_serials') ?? []);
 
             // 3. Process Items & Stock
             foreach ($validated['product_id'] as $index => $productId) {
@@ -2751,19 +2849,42 @@ class PurchaseController extends Controller
                 }
 
                 $colorField = $request->color[$index] ?? null;
+                $reqPurchaseItemId = !empty($purchaseItemIds[$index]) ? (int) $purchaseItemIds[$index] : null;
 
-                // Find original item to get snapshots matching color
-                $origItem = \App\Models\PurchaseItem::where('purchase_id', $purchase->id ?? 0)
-                    ->where('product_id', $productId)
-                    ->where(function($q) use ($colorField) {
-                        if (!empty($colorField)) {
-                            $q->where('color', $colorField);
-                        }
-                    })
-                    ->first();
+                // Find original item accurately (by ID first, then color+price, then color, then product)
+                $origItem = null;
+                if ($purchase && $reqPurchaseItemId) {
+                    $origItem = \App\Models\PurchaseItem::where('purchase_id', $purchase->id)
+                        ->where('product_id', $productId)
+                        ->where('id', $reqPurchaseItemId)
+                        ->first();
+                }
 
-                if (!$origItem) {
-                    $origItem = \App\Models\PurchaseItem::where('purchase_id', $purchase->id ?? 0)
+                if (!$origItem && $purchase) {
+                    $origItem = \App\Models\PurchaseItem::where('purchase_id', $purchase->id)
+                        ->where('product_id', $productId)
+                        ->where(function ($q) use ($colorField) {
+                            if (!empty($colorField)) {
+                                $q->where('color', $colorField);
+                            }
+                        })
+                        ->whereRaw('ABS(price - ?) < 0.01', [$price])
+                        ->first();
+                }
+
+                if (!$origItem && $purchase) {
+                    $origItem = \App\Models\PurchaseItem::where('purchase_id', $purchase->id)
+                        ->where('product_id', $productId)
+                        ->where(function ($q) use ($colorField) {
+                            if (!empty($colorField)) {
+                                $q->where('color', $colorField);
+                            }
+                        })
+                        ->first();
+                }
+
+                if (!$origItem && $purchase) {
+                    $origItem = \App\Models\PurchaseItem::where('purchase_id', $purchase->id)
                         ->where('product_id', $productId)
                         ->first();
                 }
@@ -2814,21 +2935,9 @@ class PurchaseController extends Controller
 
                 $itemDisc = 0;
 
-                PurchaseReturnItem::create([
-                    'purchase_return_id' => $return->id,
-                    'product_id' => $productId,
-                    'qty' => $qty, // Pieces
-                    'price' => $price,
-                    'item_discount' => $itemDisc,
-                    'unit' => $origItem->unit ?? ($isCarton ? 'Carton' : 'pc'),
-                    'line_total' => $lineTotal,
-                    'color' => $colorField,
-                ]);
-
                 // Check for weight product conversion factor
                 $stockQty = $qty;
                 if ($sizeMode === 'by_kg' || $sizeMode === 'by_gm') {
-                    $colorField = $request->color[$index] ?? null;
                     if (!empty($colorField)) {
                         try {
                             $b64Decoded = base64_decode($colorField, true);
@@ -2845,6 +2954,172 @@ class PurchaseController extends Controller
                         } catch (\Exception $e) {}
                     }
                 }
+
+                // Handle Serial-Tracked Products (mark returned serials so Inventory & WarehouseStock stay synced)
+                $isSerialProduct = $product && (
+                    $product->tracking_type === 'serial'
+                    || \App\Models\ProductSerial::where('product_id', $productId)->exists()
+                );
+
+                if ($isSerialProduct && $stockQty > 0) {
+                    $neededSerials = (int) round($stockQty);
+                    $selectedSerialNums = $returnSerialsInput[$index] ?? [];
+                    if (is_string($selectedSerialNums)) {
+                        $decodedSel = json_decode($selectedSerialNums, true);
+                        $selectedSerialNums = is_array($decodedSel) ? $decodedSel : array_filter(array_map('trim', explode(',', $selectedSerialNums)));
+                    }
+                    $selectedSerialNums = is_array($selectedSerialNums)
+                        ? array_values(array_unique(array_filter(array_map(fn ($s) => trim((string) $s), $selectedSerialNums))))
+                        : [];
+
+                    $origSerialNums = [];
+                    if ($origItem && !empty($origItem->serials)) {
+                        $dOrig = is_array($origItem->serials) ? $origItem->serials : json_decode($origItem->serials, true);
+                        if (is_string($dOrig)) {
+                            $dOrig = json_decode($dOrig, true);
+                        }
+                        if (is_array($dOrig)) {
+                            $origSerialNums = array_values(array_unique(array_filter(array_map(fn ($s) => trim((string) $s), $dOrig))));
+                        }
+                    }
+
+                    $availSerials = \App\Models\ProductSerial::where('product_id', $productId)
+                        ->where('status', 'available')
+                        ->when(!empty($processedSerialIds), fn ($q) => $q->whereNotIn('id', $processedSerialIds))
+                        ->lockForUpdate()
+                        ->get();
+
+                    $selectedSet = array_flip($selectedSerialNums);
+                    $origSet = array_flip($origSerialNums);
+                    $whId = (int) $validated['warehouse_id'];
+
+                    $rankedSerials = $availSerials->sort(function ($a, $b) use ($selectedSet, $origSet, $whId, $price, $serialRebateMap) {
+                        $aSel = isset($selectedSet[trim((string) $a->serial_number)]) ? 0 : 1;
+                        $bSel = isset($selectedSet[trim((string) $b->serial_number)]) ? 0 : 1;
+                        if ($aSel !== $bSel) {
+                            return $aSel <=> $bSel;
+                        }
+
+                        $aOrig = isset($origSet[trim((string) $a->serial_number)]) ? 0 : 1;
+                        $bOrig = isset($origSet[trim((string) $b->serial_number)]) ? 0 : 1;
+                        if ($aOrig !== $bOrig) {
+                            return $aOrig <=> $bOrig;
+                        }
+
+                        $aWh = ((int) $a->warehouse_id === $whId) ? 0 : 1;
+                        $bWh = ((int) $b->warehouse_id === $whId) ? 0 : 1;
+                        if ($aWh !== $bWh) {
+                            return $aWh <=> $bWh;
+                        }
+
+                        $aReb = isset($serialRebateMap[$a->id]) ? 1 : 0;
+                        $bReb = isset($serialRebateMap[$b->id]) ? 1 : 0;
+                        if ($aReb !== $bReb) {
+                            return $aReb <=> $bReb;
+                        }
+
+                        $aDiff = abs((float) $a->cost_price - $price);
+                        $bDiff = abs((float) $b->cost_price - $price);
+                        if (abs($aDiff - $bDiff) > 0.01) {
+                            return $aDiff <=> $bDiff;
+                        }
+
+                        return $a->id <=> $b->id;
+                    })->values();
+
+                    $chosenSerials = $rankedSerials->take($neededSerials);
+                    if ($chosenSerials->count() < $neededSerials) {
+                        $pName = $product->item_name ?? "Product #{$productId}";
+                        throw new \Exception("Only {$chosenSerials->count()} available serial(s) remain in stock for {$pName}; cannot return {$neededSerials}.");
+                    }
+
+                    // If any chosen serial already had a posted rebate voucher, deduct that rebate so AP and Inventory stay balanced
+                    $totalSerialRebate = 0.0;
+                    foreach ($chosenSerials as $serialRow) {
+                        $totalSerialRebate += (float) ($serialRebateMap[$serialRow->id] ?? 0);
+                        $serialRow->status = 'returned';
+                        $serialRow->remarks = trim(($serialRow->remarks ? $serialRow->remarks . ' | ' : '') . "Returned via #{$nextInvoice}");
+                        $serialRow->save();
+                        $processedSerialIds[] = (int) $serialRow->id;
+                    }
+                    if ($totalSerialRebate > 0) {
+                        $lineTotal = max(0, round($lineTotal - $totalSerialRebate, 2));
+                    }
+
+                    $productsToSync[$productId] = true;
+                }
+
+                // Handle Batch-Tracked Products (decrement active batch qty so Inventory & WarehouseStock stay synced)
+                $isBatchProduct = $product && (
+                    $product->tracking_type === 'batch'
+                    || \App\Models\ProductBatch::where('product_id', $productId)->where('qty', '>', 0)->exists()
+                );
+
+                if ($isBatchProduct && $stockQty > 0) {
+                    $remToDeduct = (float) $stockQty;
+
+                    if ($origItem && !empty($origItem->batch_id)) {
+                        $origBatch = \App\Models\ProductBatch::where('id', $origItem->batch_id)
+                            ->where('qty', '>', 0)
+                            ->lockForUpdate()
+                            ->first();
+                        if ($origBatch) {
+                            $take = min((float) $origBatch->qty, $remToDeduct);
+                            $origBatch->decrement('qty', $take);
+                            $remToDeduct -= $take;
+                        }
+                    }
+
+                    if ($remToDeduct > 0) {
+                        $whBatches = \App\Models\ProductBatch::where('product_id', $productId)
+                            ->where('warehouse_id', $validated['warehouse_id'])
+                            ->where('qty', '>', 0)
+                            ->orderBy('expiry_date', 'asc')
+                            ->orderBy('id', 'asc')
+                            ->lockForUpdate()
+                            ->get();
+
+                        foreach ($whBatches as $b) {
+                            if ($remToDeduct <= 0) {
+                                break;
+                            }
+                            $take = min((float) $b->qty, $remToDeduct);
+                            $b->decrement('qty', $take);
+                            $remToDeduct -= $take;
+                        }
+                    }
+
+                    if ($remToDeduct > 0) {
+                        $otherBatches = \App\Models\ProductBatch::where('product_id', $productId)
+                            ->where('qty', '>', 0)
+                            ->orderBy('expiry_date', 'asc')
+                            ->orderBy('id', 'asc')
+                            ->lockForUpdate()
+                            ->get();
+
+                        foreach ($otherBatches as $b) {
+                            if ($remToDeduct <= 0) {
+                                break;
+                            }
+                            $take = min((float) $b->qty, $remToDeduct);
+                            $b->decrement('qty', $take);
+                            $remToDeduct -= $take;
+                        }
+                    }
+
+                    $productsToSync[$productId] = true;
+                }
+
+                PurchaseReturnItem::create([
+                    'purchase_return_id' => $return->id,
+                    'product_id' => $productId,
+                    'qty' => $qty, // Pieces
+                    'price' => $price,
+                    'item_discount' => $itemDisc,
+                    'unit' => $origItem->unit ?? ($isCarton ? 'Carton' : 'pc'),
+                    'line_total' => $lineTotal,
+                    'color' => $colorField,
+                ]);
 
                 // Update Stock (DECREMENT)
                 $stock = WarehouseStock::where('warehouse_id', $validated['warehouse_id'])
@@ -2901,6 +3176,14 @@ class PurchaseController extends Controller
             // Bulk Insert Movements
             if (! empty($movements)) {
                 DB::table('stock_movements')->insert($movements);
+            }
+
+            // Reconcile warehouse_stocks for serial/batch products
+            if (! empty($productsToSync)) {
+                $syncService = app(\App\Services\WarehouseStockSyncService::class);
+                foreach (array_keys($productsToSync) as $syncPid) {
+                    $syncService->syncProductStock((int) $syncPid);
+                }
             }
 
             $netAmount = ($subtotal - $totalItemDiscount) - ($request->extra_discount ?? 0);

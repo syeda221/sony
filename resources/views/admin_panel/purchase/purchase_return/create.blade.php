@@ -335,6 +335,7 @@
                             <tbody id="returnItems">
                                 @foreach ($purchaseItems as $index => $item)
                                     <tr>
+                                        <input type="hidden" name="purchase_item_id[]" value="{{ $item['purchase_item_id'] ?? '' }}">
                                         <input type="hidden" name="product_id[]" value="{{ $item['product_id'] }}">
                                         {{-- Hidden Discount to preserve refund math if needed --}}
                                         <input type="hidden" name="item_disc[]" class="item_disc"
@@ -351,6 +352,29 @@
                                                 value="{{ $item['item_name'] }}" readonly>
                                             <small class="text-muted d-block ms-2"
                                                 style="font-size: 0.75rem;">{{ $item['brand'] ?? '' }}</small>
+                                            @if (!empty($item['is_serial']) && !empty($item['available_serials']))
+                                                <div class="mt-2 p-2 bg-light rounded border serial-selector-box" style="max-height: 110px; overflow-y: auto;">
+                                                    <div class="small fw-semibold text-secondary mb-1" style="font-size: 0.7rem;">
+                                                        <i class="fas fa-barcode me-1"></i> Select Serial(s) to Return:
+                                                    </div>
+                                                    <div class="d-flex flex-wrap gap-1">
+                                                        @foreach ($item['available_serials'] as $sr)
+                                                            <label class="badge bg-white text-dark border d-inline-flex align-items-center gap-1 px-2 py-1" style="cursor: pointer; font-weight: 500; font-size: 0.72rem;">
+                                                                <input type="checkbox"
+                                                                    class="form-check-input m-0 return-serial-cb"
+                                                                    name="return_serials[{{ $index }}][]"
+                                                                    value="{{ $sr['serial_number'] }}"
+                                                                    data-rebate="{{ $sr['rebate_amount'] ?? 0 }}"
+                                                                    data-cost="{{ $sr['cost_price'] ?? 0 }}">
+                                                                <span class="font-monospace">{{ $sr['serial_number'] }}</span>
+                                                                @if (!empty($sr['has_rebate']))
+                                                                    <span class="text-success" title="Rebate applied">(Net Rs. {{ number_format($sr['cost_price'], 0) }})</span>
+                                                                @endif
+                                                            </label>
+                                                        @endforeach
+                                                    </div>
+                                                </div>
+                                            @endif
                                         </td>
 
                                         <td><input type="text" class="form-control text-center"
@@ -632,6 +656,17 @@
                 return str.trim() + " Rupees Only";
             }
 
+            function syncSerialCheckboxesToQty($row) {
+                const $cbs = $row.find('.return-serial-cb');
+                if (!$cbs.length) return;
+                const targetQty = Math.max(0, Math.round(num($row.find('.quantity').val())));
+                let checkedCount = $cbs.filter(':checked').length;
+                if (checkedCount === targetQty) return;
+
+                $cbs.prop('checked', false);
+                $cbs.slice(0, targetQty).prop('checked', true);
+            }
+
             function recalcRow($row) {
                 const qty = num($row.find('.quantity').val()); // Pieces (Total)
                 const price = num($row.find('.price').val()); // Price
@@ -650,6 +685,15 @@
                     total = qty * piecePrice;
                 } else {
                     total = qty * price;
+                }
+
+                // Deduct any rebate on selected serials so UI matches backend net return
+                let serialRebateDeduction = 0;
+                $row.find('.return-serial-cb:checked').each(function() {
+                    serialRebateDeduction += num($(this).attr('data-rebate'));
+                });
+                if (serialRebateDeduction > 0) {
+                    total = Math.max(0, total - serialRebateDeduction);
                 }
 
                 $row.find('.row-total').val(total.toFixed(2));
@@ -739,6 +783,7 @@
 
                     // Update Box Input
                     $row.find('.quantity-box').val(boxDisplay);
+                    syncSerialCheckboxesToQty($row);
 
                     // Trigger recalc
                     recalcRow($row);
@@ -854,8 +899,38 @@
                 }
 
                 if ($row.length) {
+                    if ($(this).hasClass('quantity')) {
+                        syncSerialCheckboxesToQty($row);
+                    }
                     recalcRow($row);
                 }
+                recalcSummary();
+            });
+
+            // Sync serial checkbox toggles -> qty
+            $(document).on('change', '.return-serial-cb', function() {
+                const $row = $(this).closest('tr');
+                const maxReturnable = num($row.find('.quantity').attr('data-max'));
+                let checkedCount = $row.find('.return-serial-cb:checked').length;
+
+                if (checkedCount > maxReturnable) {
+                    $(this).prop('checked', false);
+                    checkedCount = $row.find('.return-serial-cb:checked').length;
+                }
+
+                const ppb = num($row.find('.pieces-per-box').val()) || 1;
+                let boxDisplay = '';
+                if (ppb > 1) {
+                    const boxes = Math.floor(checkedCount / ppb);
+                    const pieces = checkedCount % ppb;
+                    boxDisplay = pieces > 0 ? (boxes + '.' + pieces) : boxes;
+                } else {
+                    boxDisplay = checkedCount;
+                }
+
+                $row.find('.quantity').val(checkedCount);
+                $row.find('.quantity-box').val(boxDisplay);
+                recalcRow($row);
                 recalcSummary();
             });
 
