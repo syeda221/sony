@@ -1273,6 +1273,10 @@
                 $companyNtn = \App\Models\Setting::get('company_ntn');
                 $companyStrn = \App\Models\Setting::get('company_strn');
                 $companyLogo = \App\Models\Setting::get('company_logo') ?? \App\Models\Setting::get('web_site_logo');
+                $websiteLink = \App\Models\Setting::get('website_link');
+                $facebookLink = \App\Models\Setting::get('facebook_link');
+                $instagramLink = \App\Models\Setting::get('instagram_link');
+                $tiktokLink = \App\Models\Setting::get('tiktok_link');
             @endphp
 
             <div class="company-header-wrapper">
@@ -1286,6 +1290,7 @@
                     @php
                         $compHasTax = $showCompTax && (!empty($companyNtn) || !empty($companyStrn));
                         $compHasContact = !empty($companyPhone) || !empty($companyEmail);
+                        $compHasSocial = !empty($websiteLink) || !empty($facebookLink) || !empty($instagramLink) || !empty($tiktokLink);
                     @endphp
                     @if($compHasTax || $compHasContact)
                         <div class="mt-1 d-flex align-items-center justify-content-center flex-wrap gap-1" style="font-size: 11px;">
@@ -1302,6 +1307,22 @@
                                 @if(!empty($companyStrn))
                                     <span class="badge bg-light text-dark border px-2 py-1"><strong>STRN:</strong> {{ $companyStrn }}</span>
                                 @endif
+                            @endif
+                        </div>
+                    @endif
+                    @if($compHasSocial)
+                        <div class="mt-1 d-flex align-items-center justify-content-center flex-wrap gap-1" style="font-size: 10.5px;">
+                            @if(!empty($websiteLink))
+                                <span class="badge bg-light text-dark border px-2 py-1"><i class="fas fa-globe me-1 text-primary"></i><strong>Website:</strong> {{ $websiteLink }}</span>
+                            @endif
+                            @if(!empty($facebookLink))
+                                <span class="badge bg-light text-dark border px-2 py-1"><i class="fab fa-facebook me-1 text-primary"></i><strong>Facebook:</strong> {{ $facebookLink }}</span>
+                            @endif
+                            @if(!empty($instagramLink))
+                                <span class="badge bg-light text-dark border px-2 py-1"><i class="fab fa-instagram me-1 text-danger"></i><strong>Instagram:</strong> {{ $instagramLink }}</span>
+                            @endif
+                            @if(!empty($tiktokLink))
+                                <span class="badge bg-light text-dark border px-2 py-1"><i class="fab fa-tiktok me-1 text-dark"></i><strong>TikTok:</strong> {{ $tiktokLink }}</span>
                             @endif
                         </div>
                     @endif

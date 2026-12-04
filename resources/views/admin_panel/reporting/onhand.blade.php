@@ -112,25 +112,48 @@
         $totalOnhandQty = $rows->sum('onhand_qty');
         $inStockCount = $rows->where('onhand_qty', '>', 0)->count();
         $outOfStockCount = $rows->where('onhand_qty', '<=', 0)->count();
+        $totalStockValue = $rows->sum(fn($r) => max(0, (float)$r->onhand_qty) * (float)($r->purchase_price ?? 0));
     @endphp
 
     {{-- DESKTOP FILTER HEADER CARD (d-none d-md-block Standard Pattern) --}}
     <div class="card border-0 shadow-sm mb-2 no-print d-none d-md-block" style="border-radius: 10px;">
         <div class="card-body py-2 px-3">
-            <div class="d-flex align-items-center justify-content-between flex-wrap gap-3">
+            <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
                 
                 {{-- Left Title --}}
-                <div class="d-flex align-items-center me-3">
+                <div class="d-flex align-items-center me-2">
                     <span class="fw-bold text-dark fs-6 text-nowrap" style="letter-spacing: -0.2px;">
                         <i class="fas fa-warehouse text-primary me-2"></i>Inventory On-Hand Report
                     </span>
                 </div>
 
+                {{-- Warehouse Filter --}}
+                @if(isset($warehouses) && $warehouses->count() > 0)
+                <form method="GET" action="{{ route('reports.onhand') }}" class="d-flex align-items-center me-2">
+                    <select name="warehouse_id" onchange="this.form.submit()" class="form-select form-select-sm" style="height: 34px; font-size: .78rem; border-radius: 6px; border: 1px solid #cbd5e1; min-width: 155px;">
+                        <option value="all" {{ ($warehouseId ?? 'all') === 'all' ? 'selected' : '' }}>All Warehouses</option>
+                        @foreach($warehouses as $wh)
+                            <option value="{{ $wh->id }}" {{ (string)($warehouseId ?? 'all') === (string)$wh->id ? 'selected' : '' }}>{{ $wh->warehouse_name }}</option>
+                        @endforeach
+                    </select>
+                </form>
+                @endif
+
+                {{-- Stock Status Filter --}}
+                <div class="me-2">
+                    <select class="form-select form-select-sm stockStatusFilter" style="height: 34px; font-size: .78rem; border-radius: 6px; border: 1px solid #cbd5e1; min-width: 135px;">
+                        <option value="all">All Status</option>
+                        <option value="in_stock">In Stock</option>
+                        <option value="low_stock">Low Stock</option>
+                        <option value="out_of_stock">Out of Stock</option>
+                    </select>
+                </div>
+
                 {{-- Search Input --}}
-                <div class="flex-grow-1" style="min-width: 250px; max-width: 400px; margin-right: 14px;">
+                <div class="flex-grow-1" style="min-width: 210px; max-width: 340px; margin-right: 10px;">
                     <div class="position-relative">
                         <i class="fas fa-search position-absolute text-muted" style="left: 12px; top: 50%; transform: translateY(-50%); font-size: 12px; pointer-events: none;"></i>
-                        <input type="text" class="form-control form-control-sm searchOnhandInput" placeholder="Search Code / Name / Brand / UOM…" style="height: 34px; font-size: .80rem; border-radius: 6px; padding-left: 34px; border: 1px solid #cbd5e1;">
+                        <input type="text" class="form-control form-control-sm searchOnhandInput" placeholder="Search Code / Name / Category / Brand…" style="height: 34px; font-size: .80rem; border-radius: 6px; padding-left: 34px; border: 1px solid #cbd5e1;">
                     </div>
                 </div>
 
@@ -215,6 +238,11 @@
                     <div class="stat-val text-danger">{{ number_format($outOfStockCount) }}</div>
                 </div>
 
+                <div class="stat-pill" style="background: #fffbeb; border-color: #fcd34d;">
+                    <div class="stat-label text-warning" style="color: #b45309 !important;">Est. Stock Value</div>
+                    <div class="stat-val" style="color: #b45309;">Rs. {{ number_format($totalStockValue, 2) }}</div>
+                </div>
+
             </div>
         </div>
     </div>
@@ -255,41 +283,51 @@
                     <thead>
                         <tr>
                             <th class="text-center" style="width: 40px;">#</th>
-                            <th style="width: 130px;">CODE</th>
+                            <th style="width: 120px;">CODE</th>
                             <th>ITEM NAME</th>
-                            <th style="width: 150px;">BRAND</th>
-                            <th style="width: 100px;">UOM</th>
-                            <th class="text-end" style="width: 130px;">ON-HAND QTY</th>
+                            <th style="width: 130px;">CATEGORY</th>
+                            <th style="width: 130px;">BRAND</th>
+                            <th style="width: 90px;">UOM</th>
+                            <th class="text-end" style="width: 115px;">ON-HAND QTY</th>
+                            <th class="text-end" style="width: 125px;">STOCK VALUE</th>
                             <th class="text-center" style="width: 110px;">STATUS</th>
                         </tr>
                     </thead>
                     <tbody>
                         @forelse($rows as $i => $r)
                             @php
-                                $qtyVal = rtrim(rtrim(number_format($r->onhand_qty, 3, '.', ''), '0'), '.');
                                 $qtyNum = (float)$r->onhand_qty;
+                                $qtyVal = rtrim(rtrim(number_format($qtyNum, 3, '.', ''), '0'), '.');
+                                $qtyVal = $qtyVal === '' ? '0' : $qtyVal;
+                                $alertQty = (float)($r->alert_quantity ?? 0);
+                                $stockStatus = $qtyNum <= 0 ? 'out_of_stock' : ($alertQty > 0 && $qtyNum <= $alertQty ? 'low_stock' : 'in_stock');
+                                $rowValue = max(0, $qtyNum) * (float)($r->purchase_price ?? 0);
                             @endphp
-                            <tr data-search="{{ strtolower($r->item_code . ' ' . $r->item_name . ' ' . $r->brand_name . ' ' . $r->unit_name) }}">
+                            <tr data-status="{{ $stockStatus }}" data-search="{{ strtolower($r->item_code . ' ' . $r->item_name . ' ' . ($r->category_name ?? '') . ' ' . $r->brand_name . ' ' . $r->unit_name) }}">
                                 <td class="text-center text-muted fw-bold">{{ $i + 1 }}</td>
                                 <td><span class="font-monospace text-primary fw-bold">{{ $r->item_code }}</span></td>
                                 <td class="fw-semibold text-dark">{{ $r->item_name }}</td>
-                                <td class="text-muted">{{ $r->brand_name ?? '-' }}</td>
-                                <td><span class="badge bg-light text-dark border">{{ $r->unit_name ?? '-' }}</span></td>
+                                <td class="text-muted">{{ $r->category_name ?: '-' }}</td>
+                                <td class="text-muted">{{ $r->brand_name ?: '-' }}</td>
+                                <td><span class="badge bg-light text-dark border">{{ $r->unit_name ?: '-' }}</span></td>
                                 <td class="text-end fw-bold {{ $qtyNum > 0 ? 'text-success' : 'text-danger' }}">
                                     {{ $qtyVal }}
                                 </td>
+                                <td class="text-end fw-semibold text-dark">
+                                    {{ number_format($rowValue, 2) }}
+                                </td>
                                 <td class="text-center">
-                                    @if($r->is_part)
-                                        <span class="badge bg-info text-white">Part</span>
-                                    @elseif($r->is_assembled)
-                                        <span class="badge bg-primary text-white">Assembled</span>
+                                    @if($stockStatus === 'out_of_stock')
+                                        <span class="badge bg-danger text-white">Out of Stock</span>
+                                    @elseif($stockStatus === 'low_stock')
+                                        <span class="badge bg-warning text-dark">Low Stock</span>
                                     @else
-                                        <span class="badge bg-secondary text-white">Simple</span>
+                                        <span class="badge bg-success text-white">In Stock</span>
                                     @endif
                                 </td>
                             </tr>
                         @empty
-                            <tr><td colspan="7" class="text-center text-muted py-4">No Inventory Data Found</td></tr>
+                            <tr><td colspan="9" class="text-center text-muted py-4">No Inventory Data Found</td></tr>
                         @endforelse
                     </tbody>
                 </table>
@@ -301,33 +339,37 @@
     <div class="d-md-none" id="onhandMobileContainer">
         @forelse($rows as $i => $r)
             @php
-                $qtyVal = rtrim(rtrim(number_format($r->onhand_qty, 3, '.', ''), '0'), '.');
                 $qtyNum = (float)$r->onhand_qty;
+                $qtyVal = rtrim(rtrim(number_format($qtyNum, 3, '.', ''), '0'), '.');
+                $qtyVal = $qtyVal === '' ? '0' : $qtyVal;
+                $alertQty = (float)($r->alert_quantity ?? 0);
+                $stockStatus = $qtyNum <= 0 ? 'out_of_stock' : ($alertQty > 0 && $qtyNum <= $alertQty ? 'low_stock' : 'in_stock');
+                $rowValue = max(0, $qtyNum) * (float)($r->purchase_price ?? 0);
             @endphp
-            <div class="mob-card p-2.5 p-2 mb-2 mob-onhand-card" data-search="{{ strtolower($r->item_code . ' ' . $r->item_name . ' ' . $r->brand_name . ' ' . $r->unit_name) }}">
+            <div class="mob-card p-2.5 p-2 mb-2 mob-onhand-card" data-status="{{ $stockStatus }}" data-search="{{ strtolower($r->item_code . ' ' . $r->item_name . ' ' . ($r->category_name ?? '') . ' ' . $r->brand_name . ' ' . $r->unit_name) }}">
                 <div class="d-flex justify-content-between align-items-center mb-1">
                     <div class="d-flex align-items-center gap-1">
                         <span class="badge bg-light text-muted border" style="font-size: 10px;">#{{ $i + 1 }}</span>
                         <span class="badge bg-light text-primary border font-monospace fw-bold" style="font-size: 11px;">{{ $r->item_code }}</span>
                     </div>
                     <div>
-                        @if($r->is_part)
-                            <span class="badge bg-info text-white" style="font-size: 10px;">Part</span>
-                        @elseif($r->is_assembled)
-                            <span class="badge bg-primary text-white" style="font-size: 10px;">Assembled</span>
+                        @if($stockStatus === 'out_of_stock')
+                            <span class="badge bg-danger text-white" style="font-size: 10px;">Out of Stock</span>
+                        @elseif($stockStatus === 'low_stock')
+                            <span class="badge bg-warning text-dark" style="font-size: 10px;">Low Stock</span>
                         @else
-                            <span class="badge bg-secondary text-white" style="font-size: 10px;">Simple</span>
+                            <span class="badge bg-success text-white" style="font-size: 10px;">In Stock</span>
                         @endif
                     </div>
                 </div>
                 <div class="mb-1">
                     <strong class="text-dark d-block" style="font-size: 12.5px; line-height: 1.2;">{{ $r->item_name }}</strong>
-                    <small class="text-muted" style="font-size: 11px;">Brand: {{ $r->brand_name ?? '-' }} | UOM: {{ $r->unit_name ?? '-' }}</small>
+                    <small class="text-muted" style="font-size: 11px;">Cat: {{ $r->category_name ?: '-' }} | Brand: {{ $r->brand_name ?: '-' }} | UOM: {{ $r->unit_name ?: '-' }}</small>
                 </div>
                 <div class="border-top pt-2 mt-1">
                     <div class="d-flex justify-content-between align-items-center" style="font-size: 11px;">
-                        <span class="text-muted fw-bold">On-Hand Quantity:</span>
-                        <strong class="fs-6 {{ $qtyNum > 0 ? 'text-success' : 'text-danger' }}">{{ $qtyVal }} {{ $r->unit_name }}</strong>
+                        <span class="text-muted fw-bold">On-Hand Qty: <strong class="{{ $qtyNum > 0 ? 'text-success' : 'text-danger' }}">{{ $qtyVal }} {{ $r->unit_name }}</strong></span>
+                        <span class="text-dark fw-bold">Val: Rs. {{ number_format($rowValue, 2) }}</span>
                     </div>
                 </div>
             </div>
@@ -348,27 +390,42 @@
 <script>
     $(document).ready(function() {
         
-        // Real-time Search Handler for Desktop & Mobile
-        $('.searchOnhandInput').on('input', function() {
-            let val = $(this).val().toLowerCase().trim();
-            $('.searchOnhandInput').val($(this).val()); // sync input value
+        function applyOnhandFilters() {
+            let val = ($('.searchOnhandInput').first().val() || '').toLowerCase().trim();
+            let statusVal = $('.stockStatusFilter').val() || 'all';
 
-            // Desktop Table Filter
             $('#onhandTable tbody tr').each(function() {
                 let searchStr = $(this).attr('data-search') || $(this).text().toLowerCase();
-                $(this).toggle(searchStr.indexOf(val) > -1);
+                let rowStatus = $(this).attr('data-status') || '';
+                let matchText = searchStr.indexOf(val) > -1;
+                let matchStatus = (statusVal === 'all') || (rowStatus === statusVal);
+                $(this).toggle(matchText && matchStatus);
             });
 
-            // Mobile Cards Filter
             $('.mob-onhand-card').each(function() {
                 let searchStr = $(this).attr('data-search') || $(this).text().toLowerCase();
-                $(this).toggle(searchStr.indexOf(val) > -1);
+                let rowStatus = $(this).attr('data-status') || '';
+                let matchText = searchStr.indexOf(val) > -1;
+                let matchStatus = (statusVal === 'all') || (rowStatus === statusVal);
+                $(this).toggle(matchText && matchStatus);
             });
+        }
+
+        // Real-time Search & Status Handler for Desktop & Mobile
+        $('.searchOnhandInput').on('input', function() {
+            $('.searchOnhandInput').val($(this).val()); // sync input value
+            applyOnhandFilters();
+        });
+
+        $('.stockStatusFilter').on('change', function() {
+            applyOnhandFilters();
         });
 
         // Reset Handler
         $('.btnResetTrigger').on('click', function() {
-            $('.searchOnhandInput').val('').trigger('input');
+            $('.searchOnhandInput').val('');
+            $('.stockStatusFilter').val('all');
+            applyOnhandFilters();
         });
 
         // Print Handler
@@ -379,7 +436,7 @@
         // Export Excel CSV Handler
         $('.btnExportExcel').on('click', function() {
             let csv = [];
-            csv.push(['#', 'Code', 'Item Name', 'Brand', 'UOM', 'On-Hand Qty', 'Status'].join(','));
+            csv.push(['#', 'Code', 'Item Name', 'Category', 'Brand', 'UOM', 'On-Hand Qty', 'Stock Value', 'Status'].join(','));
             
             $('#onhandTable tbody tr').each(function() {
                 if ($(this).is(':visible')) {

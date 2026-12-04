@@ -247,8 +247,6 @@
                 <form action="{{ route('sale.return.store') }}" method="POST">
                     @csrf
                     <input type="hidden" name="sale_id" value="{{ $sale->id }}">
-                    {{-- Assuming Single Branch/Warehouse for now or derived from Purchase --}}
-                    <input type="hidden" name="warehouse_id" value="{{ $sale->warehouse_id ?? 1 }}">
 
                     <!-- Alert Section -->
                     @if (session('success'))
@@ -294,12 +292,25 @@
 
                     <!-- Return Info -->
                     <div class="row g-3 mb-4">
-                        <div class="col-md-4">
+                        <div class="col-md-3">
                             <label class="form-label">Return Date <span class="text-danger">*</span></label>
                             <input type="date" name="return_date" class="form-control" value="{{ date('Y-m-d') }}"
                                 required>
                         </div>
-                        <div class="col-md-8">
+                        <div class="col-md-4">
+                            <label class="form-label">Return to Warehouse <span class="text-danger">*</span></label>
+                            <select name="warehouse_id" id="returnWarehouseId" class="form-select" required>
+                                @foreach ($warehouses as $wh)
+                                    <option value="{{ $wh->id }}" @selected((int) old('warehouse_id', $soldWarehouseId) === (int) $wh->id)>
+                                        {{ $wh->warehouse_name }}@if ((int) $wh->id === (int) $soldWarehouseId) (Sold From)@endif
+                                    </option>
+                                @endforeach
+                            </select>
+                            <small class="text-muted d-block mt-1" style="font-size: 0.72rem;">
+                                <i class="fas fa-warehouse me-1"></i>Sold from: <strong>{{ $soldWarehouseName ?? 'N/A' }}</strong>
+                            </small>
+                        </div>
+                        <div class="col-md-5">
                             <label class="form-label">Return Reason / Notes</label>
                             <input type="text" name="return_reason" class="form-control"
                                 placeholder="e.g., Damaged goods, Wrong item sent">

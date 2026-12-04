@@ -19,10 +19,17 @@ class SaleReturnController extends Controller
 {
     public function showReturnForm($id)
     {
-        $sale = Sale::with(['customer_relation', 'items.product.brand'])->findOrFail($id);
+        $sale = Sale::with(['customer_relation', 'items.product.brand', 'items.warehouse'])->findOrFail($id);
         $accounts = Account::whereHas('head', function($q) {
             $q->whereIn('name', ['Cash', 'Bank']);
         })->where('status', 1)->orderBy('title')->get();
+        $warehouses = Warehouse::orderBy('warehouse_name')->get();
+        $soldWarehouseId = (int) (
+            $sale->items->pluck('warehouse_id')->filter()->first()
+            ?? $sale->warehouse_id
+            ?? (auth()->user()?->warehouse_id ?: ($warehouses->first()->id ?? 1))
+        );
+        $soldWarehouseName = optional($warehouses->firstWhere('id', $soldWarehouseId))->warehouse_name;
         
         // Calculate already returned quantities
         $pastReturns = SaleReturn::where('sale_id', $id)
@@ -154,7 +161,14 @@ class SaleReturnController extends Controller
             $item->discount = $item->discount_amount ?? $item->discount ?? $item->per_discount ?? 0;
         });
         
-        return view('admin_panel.sale.sale_return.create', compact('sale', 'accounts', 'returnedQtyMap'));
+        return view('admin_panel.sale.sale_return.create', compact(
+            'sale',
+            'accounts',
+            'returnedQtyMap',
+            'warehouses',
+            'soldWarehouseId',
+            'soldWarehouseName'
+        ));
     }
 
     /**
@@ -361,6 +375,32 @@ class SaleReturnController extends Controller
                     }
                 }
 
+                // Restore batch quantity into the selected return warehouse
+                if ($origItem && !empty($origItem->batch_id)) {
+                    $origBatch = \App\Models\ProductBatch::find($origItem->batch_id);
+                    if ($origBatch) {
+                        if ((int) $origBatch->warehouse_id === (int) $validated['warehouse_id']) {
+                            $origBatch->increment('qty', $stockQty);
+                        } else {
+                            $targetBatch = \App\Models\ProductBatch::firstOrCreate(
+                                [
+                                    'product_id' => $productId,
+                                    'warehouse_id' => $validated['warehouse_id'],
+                                    'batch_no' => $origBatch->batch_no,
+                                ],
+                                [
+                                    'variant_key' => $origBatch->variant_key,
+                                    'mfg_date' => $origBatch->mfg_date,
+                                    'expiry_date' => $origBatch->expiry_date,
+                                    'qty' => 0,
+                                    'cost_price' => $origBatch->cost_price,
+                                ]
+                            );
+                            $targetBatch->increment('qty', $stockQty);
+                        }
+                    }
+                }
+
                 $unitPurchasePrice = 0;
                 if (!empty($restoredSerials)) {
                     $serialCosts = \App\Models\ProductSerial::where('product_id', $productId)
@@ -449,7 +489,7 @@ class SaleReturnController extends Controller
                     'qty' => $stockQty,
                     'ref_type' => 'SALE_RETURN',
                     'ref_id' => $return->id,
-                    'note' => "Return #{$nextInvoice}",
+                    'note' => "Return #{$nextInvoice} | Warehouse #{$validated['warehouse_id']}",
                     'created_at' => $now,
                     'updated_at' => $now,
                 ];

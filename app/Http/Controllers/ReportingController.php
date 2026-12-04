@@ -16,23 +16,45 @@ use Illuminate\Support\Facades\Schema;
 
 class ReportingController extends Controller
 {
-    public function onhand()
+    public function onhand(Request $request)
     {
-        $rows = Product::leftJoin('v_stock_onhand as soh', 'soh.product_id', '=', 'products.id')
+        $warehouseId = $request->get('warehouse_id', 'all');
+
+        $stockSub = DB::table('warehouse_stocks as ws')
+            ->join('products as p', 'p.id', '=', 'ws.product_id')
+            ->when($warehouseId && $warehouseId !== 'all', function ($q) use ($warehouseId) {
+                $q->where('ws.warehouse_id', $warehouseId);
+            })
+            ->groupBy('ws.product_id')
+            ->select(
+                'ws.product_id',
+                DB::raw('ROUND(COALESCE(SUM(CASE WHEN COALESCE(ws.total_pieces, 0) != 0 THEN ws.total_pieces ELSE COALESCE(ws.quantity, 0) * COALESCE(NULLIF(p.pieces_per_box, 0), 1) END), 0), 3) as onhand_qty')
+            );
+
+        $rows = Product::leftJoinSub($stockSub, 'soh', 'soh.product_id', '=', 'products.id')
             ->leftJoin('brands', 'brands.id', '=', 'products.brand_id')
+            ->leftJoin('categories', 'categories.id', '=', 'products.category_id')
             ->leftJoin('units', 'units.id', '=', 'products.unit_id')
             ->selectRaw('
                 products.id,
                 products.item_code,
                 products.item_name,
+                products.is_part,
+                products.is_assembled,
+                COALESCE(products.alert_quantity, 0) as alert_quantity,
+                COALESCE(products.purchase_price_per_piece, 0) as purchase_price,
+                COALESCE(products.sale_price_per_piece, 0) as sale_price,
                 COALESCE(brands.name, "") as brand_name,
+                COALESCE(categories.name, "") as category_name,
                 COALESCE(units.name, "") as unit_name,
                 COALESCE(soh.onhand_qty, 0) as onhand_qty
             ')
             ->orderBy('products.item_name')
             ->get();
 
-        return view('admin_panel.Reporting.onhand', compact('rows'));
+        $warehouses = Warehouse::orderBy('warehouse_name')->get();
+
+        return view('admin_panel.reporting.onhand', compact('rows', 'warehouses', 'warehouseId'));
     }
 
     public function inventory_demand_report()
@@ -3984,6 +4006,169 @@ class ReportingController extends Controller
     public function balance_sheet_report()
     {
         return view('admin_panel.reporting.balance_sheet');
+    }
+
+    public function trial_balance_report()
+    {
+        return view('admin_panel.reporting.trial_balance');
+    }
+
+    public function fetch_trial_balance(Request $request)
+    {
+        $fromDateOnly = substr($request->from_date ?: date('Y-m-01'), 0, 10);
+        $toDateOnly   = substr($request->to_date ?: date('Y-m-d'), 0, 10);
+
+        if ($fromDateOnly > $toDateOnly) {
+            return response()->json([
+                'error' => 'From Date cannot be greater than To Date.',
+            ], 422);
+        }
+
+        return response()->json($this->buildTrialBalanceData($fromDateOnly, $toDateOnly));
+    }
+
+    public function export_trial_balance_pdf(Request $request)
+    {
+        $fromDateOnly = substr($request->from_date ?: date('Y-m-01'), 0, 10);
+        $toDateOnly   = substr($request->to_date ?: date('Y-m-d'), 0, 10);
+
+        if ($fromDateOnly > $toDateOnly) {
+            abort(422, 'From Date cannot be greater than To Date.');
+        }
+
+        $data = $this->buildTrialBalanceData($fromDateOnly, $toDateOnly);
+        $data['companyName'] = \App\Models\Setting::get('company_name', config('app.name', 'Sony Business Management'));
+
+        $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('admin_panel.reporting.trial_balance_pdf', $data)
+            ->setPaper('a4', 'portrait');
+
+        return $pdf->download("Trial_Balance_{$fromDateOnly}_to_{$toDateOnly}.pdf");
+    }
+
+    private function buildTrialBalanceData(string $fromDateOnly, string $toDateOnly): array
+    {
+        // Fetch all active accounts from Chart of Accounts with their head info
+        $accounts = \App\Models\Account::with('head')
+            ->where('status', 1)
+            ->orderBy('head_id', 'asc')
+            ->orderBy('title', 'asc')
+            ->get();
+
+        // Build base query on journal_entries excluding draft/cancelled/deleted source records
+        $postedJournalQuery = function () {
+            return DB::table('journal_entries as je')
+                ->leftJoin('voucher_masters as vm', function ($join) {
+                    $join->on('vm.id', '=', 'je.source_id')
+                         ->where('je.source_type', '=', \App\Models\VoucherMaster::class);
+                })
+                ->leftJoin('sales as s', function ($join) {
+                    $join->on('s.id', '=', 'je.source_id')
+                         ->where('je.source_type', '=', \App\Models\Sale::class);
+                })
+                ->leftJoin('purchases as p', function ($join) {
+                    $join->on('p.id', '=', 'je.source_id')
+                         ->where('je.source_type', '=', \App\Models\Purchase::class);
+                })
+                ->where(function ($q) {
+                    // VoucherMaster: only posted
+                    $q->where('je.source_type', '!=', \App\Models\VoucherMaster::class)
+                      ->orWhereNull('je.source_type')
+                      ->orWhere('vm.status', '=', \App\Models\VoucherMaster::STATUS_POSTED);
+                })
+                ->where(function ($q) {
+                    // Sale: exclude draft, cancelled, quotation (and missing/deleted sale records)
+                    $q->where('je.source_type', '!=', \App\Models\Sale::class)
+                      ->orWhereNull('je.source_type')
+                      ->orWhere(function ($sq) {
+                          $sq->whereNotNull('s.id')
+                             ->whereNotIn('s.sale_status', ['draft', 'cancelled', 'quotation']);
+                      });
+                })
+                ->where(function ($q) {
+                    // Purchase: exclude soft-deleted or missing purchase records
+                    $q->where('je.source_type', '!=', \App\Models\Purchase::class)
+                      ->orWhereNull('je.source_type')
+                      ->orWhere(function ($pq) {
+                          $pq->whereNotNull('p.id')
+                             ->whereNull('p.deleted_at');
+                      });
+                });
+        };
+
+        // 1. Previous transactions strictly before From Date
+        $priorSums = $postedJournalQuery()
+            ->whereDate('je.entry_date', '<', $fromDateOnly)
+            ->groupBy('je.account_id')
+            ->select(
+                'je.account_id',
+                DB::raw('COALESCE(SUM(je.debit), 0) as total_debit'),
+                DB::raw('COALESCE(SUM(je.credit), 0) as total_credit')
+            )
+            ->get()
+            ->keyBy('account_id');
+
+        // 2. Period transactions within [From Date, To Date]
+        $periodSums = $postedJournalQuery()
+            ->whereDate('je.entry_date', '>=', $fromDateOnly)
+            ->whereDate('je.entry_date', '<=', $toDateOnly)
+            ->groupBy('je.account_id')
+            ->select(
+                'je.account_id',
+                DB::raw('COALESCE(SUM(je.debit), 0) as total_debit'),
+                DB::raw('COALESCE(SUM(je.credit), 0) as total_credit')
+            )
+            ->get()
+            ->keyBy('account_id');
+
+        $rows = [];
+        $totalDebit = 0.0;
+        $totalCredit = 0.0;
+        $sno = 1;
+
+        foreach ($accounts as $acc) {
+            $opening = (float) ($acc->opening_balance ?? 0);
+            $openingSigned = $acc->isCreditNormal() ? -$opening : $opening;
+
+            $prior = $priorSums->get($acc->id);
+            $priorNet = $prior ? ((float) $prior->total_debit - (float) $prior->total_credit) : 0.0;
+
+            $period = $periodSums->get($acc->id);
+            $periodNet = $period ? ((float) $period->total_debit - (float) $period->total_credit) : 0.0;
+
+            $closingNet = round($openingSigned + $priorNet + $periodNet, 2);
+
+            if (abs($closingNet) < 0.005) {
+                continue;
+            }
+
+            $debit = $closingNet > 0 ? $closingNet : 0.0;
+            $credit = $closingNet < 0 ? abs($closingNet) : 0.0;
+
+            $totalDebit += $debit;
+            $totalCredit += $credit;
+
+            $rows[] = [
+                'sno'          => $sno++,
+                'account_id'   => $acc->id,
+                'account_name' => $acc->title,
+                'debit'        => round($debit, 2),
+                'credit'       => round($credit, 2),
+            ];
+        }
+
+        $totalDebit = round($totalDebit, 2);
+        $totalCredit = round($totalCredit, 2);
+        $difference = round($totalDebit - $totalCredit, 2);
+
+        return [
+            'from_date'    => $fromDateOnly,
+            'to_date'      => $toDateOnly,
+            'rows'         => $rows,
+            'total_debit'  => $totalDebit,
+            'total_credit' => $totalCredit,
+            'difference'   => $difference,
+            'is_balanced'  => abs($difference) < 0.01,
+        ];
     }
 
     public function fetch_balance_sheet(Request $request)

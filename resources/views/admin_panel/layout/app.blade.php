@@ -1186,6 +1186,11 @@
                                             <li><a href="{{ route('report.balance_sheet') }}"><i class="fa-solid fa-scale-balanced"></i>
                                                     Balance Sheet</a></li>
                                         @endcan
+
+                                        @canany(['balance.sheet.report.view', 'profit.loss.report.view'])
+                                            <li><a href="{{ route('report.trial_balance') }}"><i class="fa-solid fa-file-invoice-dollar"></i>
+                                                    Trial Balance</a></li>
+                                        @endcanany
                                     </ul>
                                 </div>
                             @endcanany
