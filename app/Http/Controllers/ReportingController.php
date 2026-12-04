@@ -601,7 +601,12 @@ class ReportingController extends Controller
                     // Parent Returned qty
                     $retQuery = DB::table('stock_movements')
                         ->where('product_id', $product->id)
-                        ->where('type', 'sale_return');
+                        ->where(function ($q) {
+                            $q->where('type', 'sale_return')
+                              ->orWhere(function ($sub) {
+                                  $sub->where('type', 'in')->where('ref_type', 'SALE_RETURN');
+                              });
+                        });
                     if ($warehouseId && $warehouseId !== 'all') {
                         $retQuery->where('note', 'like', "%Warehouse #{$warehouseId}%");
                     }
@@ -1061,7 +1066,12 @@ class ReportingController extends Controller
                 // Returned qty
                 $retQuery = DB::table('stock_movements')
                     ->where('product_id', $product->id)
-                    ->where('type', 'sale_return');
+                    ->where(function ($q) {
+                        $q->where('type', 'sale_return')
+                          ->orWhere(function ($sub) {
+                              $sub->where('type', 'in')->where('ref_type', 'SALE_RETURN');
+                          });
+                    });
                 if ($warehouseId && $warehouseId !== 'all') {
                     $retQuery->where('note', 'like', "%Warehouse #{$warehouseId}%");
                 }
@@ -1811,7 +1821,10 @@ class ReportingController extends Controller
             $inventoryCostService = app(\App\Services\InventoryCostService::class);
             $perpetualCostCache = [];
 
-            $calcItemCost = function($sItem, $productId, $fallbackAvgPrice) use ($hasProductSerialsTable, $hasProductBatchesTable, $inventoryCostService, &$perpetualCostCache) {
+            $hasSaleManualCol = Schema::hasColumn('sale_items', 'is_manual');
+            $hasRetManualCol = Schema::hasColumn('sale_return_items', 'is_manual');
+
+            $calcItemCost = function($sItem, $productId, $fallbackAvgPrice, ?array $variantFilter = null) use ($hasProductSerialsTable, $hasProductBatchesTable, $inventoryCostService, &$perpetualCostCache) {
                 $pieces = (float) ($sItem->total_pieces ?? 0);
                 $itSerials = !empty($sItem->serials) ? (is_array($sItem->serials) ? $sItem->serials : json_decode($sItem->serials, true)) : [];
                 if (!empty($itSerials) && is_array($itSerials) && $hasProductSerialsTable) {
@@ -1833,20 +1846,34 @@ class ReportingController extends Controller
                             return $pieces * $batchCost;
                         }
                     } catch (\Throwable $e) {}
-                } elseif (!empty($sItem->purchase_price) && (float)$sItem->purchase_price > 0) {
+                } elseif (!empty($sItem->is_manual) && !empty($sItem->purchase_price) && (float)$sItem->purchase_price > 0) {
                     return $pieces * (float)$sItem->purchase_price;
                 }
 
-                // Fallback for legacy/unlinked sale items: use chronological perpetual cost up to sale time
-                // instead of period-wide average (which would let future purchases alter past COGS).
+                // For standard items, use chronological perpetual moving-average cost
                 if (!empty($sItem->sale_item_id)) {
                     $pidKey = (int) $productId;
-                    if (!isset($perpetualCostCache[$pidKey])) {
-                        $perpetualCostCache[$pidKey] = $inventoryCostService->computePerpetualState($pidKey);
+                    $vCacheSuffix = $variantFilter ? strtolower(trim($variantFilter['color'] ?? '-') . '_' . trim($variantFilter['size'] ?? '-')) : 'all';
+                    $cacheKey = $pidKey . '|' . $vCacheSuffix;
+                    if (!isset($perpetualCostCache[$cacheKey])) {
+                        $perpetualCostCache[$cacheKey] = $inventoryCostService->computePerpetualState($pidKey, null, null, $variantFilter);
                     }
-                    if (isset($perpetualCostCache[$pidKey]['sold_cogs_map'][$sItem->sale_item_id])) {
-                        return (float) $perpetualCostCache[$pidKey]['sold_cogs_map'][$sItem->sale_item_id];
+                    if (isset($perpetualCostCache[$cacheKey]['sold_cogs_map'][$sItem->sale_item_id])) {
+                        return (float) $perpetualCostCache[$cacheKey]['sold_cogs_map'][$sItem->sale_item_id];
                     }
+                    if ($variantFilter !== null) {
+                        $allKey = $pidKey . '|all';
+                        if (!isset($perpetualCostCache[$allKey])) {
+                            $perpetualCostCache[$allKey] = $inventoryCostService->computePerpetualState($pidKey);
+                        }
+                        if (isset($perpetualCostCache[$allKey]['sold_cogs_map'][$sItem->sale_item_id])) {
+                            return (float) $perpetualCostCache[$allKey]['sold_cogs_map'][$sItem->sale_item_id];
+                        }
+                    }
+                }
+
+                if (!empty($sItem->purchase_price) && (float)$sItem->purchase_price > 0) {
+                    return $pieces * (float)$sItem->purchase_price;
                 }
 
                 return $pieces * $fallbackAvgPrice;
@@ -1864,12 +1891,54 @@ class ReportingController extends Controller
             $saleItemSelectCols[] = $hasSerialCol ? 'sale_items.serials' : DB::raw('NULL as serials');
             $saleItemSelectCols[] = $hasBatchCol ? 'sale_items.batch_id' : DB::raw('NULL as batch_id');
             $saleItemSelectCols[] = $hasSalePurchPriceCol ? 'sale_items.purchase_price' : DB::raw('NULL as purchase_price');
+            $saleItemSelectCols[] = $hasSaleManualCol ? 'sale_items.is_manual' : DB::raw('0 as is_manual');
 
             $returnSelectCols = [
                 'sri.qty',
                 'sri.line_total',
-                $hasReturnPurchPriceCol ? 'sri.purchase_price' : DB::raw('NULL as purchase_price')
+                'sri.item_discount',
+                'sri.color',
+                'sr.sale_id',
+                'sr.bill_amount',
+                'sr.extra_discount',
+                $hasReturnPurchPriceCol ? 'sri.purchase_price' : DB::raw('NULL as purchase_price'),
+                $hasRetManualCol ? 'sri.is_manual' : DB::raw('0 as is_manual')
             ];
+
+            $calcReturnNetAndCost = function ($rItem, $productId, $fallbackUnitCost, ?array $variantFilter = null) use ($calcItemCost, $saleItemSelectCols) {
+                $rQty = (float) ($rItem->qty ?? 0);
+                $lineTotal = (float) ($rItem->line_total ?? 0);
+                $rNet = $lineTotal - (float) ($rItem->item_discount ?? 0);
+                $srBill = (float) ($rItem->bill_amount ?? 0);
+                $srExtra = (float) ($rItem->extra_discount ?? 0);
+                if ($srBill > 0 && $srExtra > 0) {
+                    $rNet -= ($srExtra * ($lineTotal / $srBill));
+                }
+
+                $rCost = null;
+                if (!empty($rItem->is_manual) && !empty($rItem->purchase_price) && (float) $rItem->purchase_price > 0) {
+                    $rCost = $rQty * (float) $rItem->purchase_price;
+                } elseif (!empty($rItem->sale_id)) {
+                    $origSaleItem = DB::table('sale_items')
+                        ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
+                        ->where('sale_items.sale_id', $rItem->sale_id)
+                        ->where('sale_items.product_id', $productId)
+                        ->select($saleItemSelectCols)
+                        ->first();
+                    if ($origSaleItem && (float) ($origSaleItem->total_pieces ?? 0) > 0) {
+                        $origCost = $calcItemCost($origSaleItem, $productId, $fallbackUnitCost, $variantFilter);
+                        $rCost = $rQty * ($origCost / (float) $origSaleItem->total_pieces);
+                    }
+                }
+                if ($rCost === null && !empty($rItem->purchase_price) && (float) $rItem->purchase_price > 0) {
+                    $rCost = $rQty * (float) $rItem->purchase_price;
+                }
+                if ($rCost === null) {
+                    $rCost = $rQty * $fallbackUnitCost;
+                }
+
+                return [$rNet, $rCost];
+            };
 
             $custSaleItemSelectCols = [
                 'sale_items.id as sale_item_id',
@@ -2042,8 +2111,10 @@ class ReportingController extends Controller
                 if ($start && $end) {
                     $returnQuery->whereBetween('sr.created_at', [$start, $end]);
                 }
-                $returnsList = $returnQuery->select('sri.qty', 'sri.color', 'sr.sale_id', 'sri.line_total')
-                    ->get();
+                if ($customerId && $customerId !== 'all') {
+                    $returnQuery->where('sr.customer_id', $customerId);
+                }
+                $returnsList = $returnQuery->select($returnSelectCols)->get();
 
                 $saleIds = $returnsList->pluck('sale_id')->unique()->toArray();
                 $saleItemsMap = [];
@@ -2149,14 +2220,18 @@ class ReportingController extends Controller
                             }
                             $soldAmount += $itemNet;
 
-                            // Calculate specific item cost (Serial / Batch / Fallback) using $vAveragePrice
-                            $soldCost += $calcItemCost($sItem, $product->id, $vAveragePrice);
+                            // Calculate specific item cost (Serial / Batch / Perpetual) using $vAveragePrice
+                            $vFilter = count($parsedVariants) > 1 ? $v : null;
+                            $soldCost += $calcItemCost($sItem, $product->id, $vAveragePrice, $vFilter);
                         }
                     }
 
                     // 3. Returns
                     $returnedQtyPieces = 0;
                     $returnedAmount = 0;
+                    $retCost = 0;
+                    $unitCostForRet = ($soldQtyPieces > 0) ? ($soldCost / $soldQtyPieces) : $vAveragePrice;
+                    $vFilter = count($parsedVariants) > 1 ? $v : null;
                     foreach ($returnsList as $rItem) {
                         $rColor = $rItem->color;
                         if (empty($rColor)) {
@@ -2169,15 +2244,15 @@ class ReportingController extends Controller
                         ];
                         if ($this->matchSaleItemToVariant($rItemCopy, $v)) {
                             $returnedQtyPieces += (float) $rItem->qty;
-                            $returnedAmount += (float) $rItem->line_total;
+                            [$rNet, $rItemCost] = $calcReturnNetAndCost($rItem, $product->id, $unitCostForRet, $vFilter);
+                            $returnedAmount += $rNet;
+                            $retCost += $rItemCost;
                         }
                     }
 
                     $netSoldAmount = $soldAmount - $returnedAmount;
                     $netQtyPieces = $soldQtyPieces - $returnedQtyPieces;
-                    $unitCostForRet = ($soldQtyPieces > 0) ? ($soldCost / $soldQtyPieces) : $vAveragePrice;
-                    $retCost = $returnedQtyPieces * $unitCostForRet;
-                    $costOfGoodsSold = max(0, $soldCost - $retCost);
+                    $costOfGoodsSold = $soldCost - $retCost;
                     $grossProfit = $netSoldAmount - $costOfGoodsSold;
                     $vDisplayCost = ($netQtyPieces > 0) ? ($costOfGoodsSold / $netQtyPieces) : $vAveragePrice;
 
@@ -2299,27 +2374,26 @@ class ReportingController extends Controller
                 if ($start && $end) {
                     $returnQuery->whereBetween('sr.created_at', [$start, $end]);
                 }
+                if ($customerId && $customerId !== 'all') {
+                    $returnQuery->where('sr.customer_id', $customerId);
+                }
                 $returnsList = $returnQuery->select($returnSelectCols)->get();
 
                 $returnedQtyPieces = 0;
                 $returnedAmount = 0;
                 $returnedCost = 0;
+                $unitCostForRet = ($soldQtyPieces > 0) ? ($soldCost / $soldQtyPieces) : $averagePrice;
                 foreach ($returnsList as $rItem) {
                     $rQty = (float) $rItem->qty;
                     $returnedQtyPieces += $rQty;
-                    $returnedAmount += (float) $rItem->line_total;
-                    if (!empty($rItem->purchase_price) && (float)$rItem->purchase_price > 0) {
-                        $returnedCost += $rQty * (float)$rItem->purchase_price;
-                    }
+                    [$rNet, $rItemCost] = $calcReturnNetAndCost($rItem, $product->id, $unitCostForRet);
+                    $returnedAmount += $rNet;
+                    $returnedCost += $rItemCost;
                 }
 
                 $netSoldAmount = $soldAmount - $returnedAmount;
                 $netQtyPieces = $soldQtyPieces - $returnedQtyPieces;
-                if ($returnedCost <= 0 && $returnedQtyPieces > 0) {
-                    $unitCostForRet = ($soldQtyPieces > 0) ? ($soldCost / $soldQtyPieces) : $averagePrice;
-                    $returnedCost = $returnedQtyPieces * $unitCostForRet;
-                }
-                $costOfGoodsSold = max(0, $soldCost - $returnedCost);
+                $costOfGoodsSold = $soldCost - $returnedCost;
                 $grossProfit = $netSoldAmount - $costOfGoodsSold;
                 $displayAvgCost = ($netQtyPieces > 0) ? ($costOfGoodsSold / $netQtyPieces) : $averagePrice;
 
@@ -2588,6 +2662,42 @@ class ReportingController extends Controller
                 $custCogs += $calcItemCost($item, $item->product_id, $avgPrice);
             }
 
+            // Deduct sale returns for this customer in the period
+            $custRetQuery = DB::table('sale_return_items as sri')
+                ->join('sale_returns as sr', 'sr.id', '=', 'sri.sale_return_id')
+                ->where('sr.customer_id', $customer->id);
+            if ($start && $end) {
+                $custRetQuery->whereBetween('sr.created_at', [$start, $end]);
+            }
+            $custRetItems = $custRetQuery->select(
+                'sri.product_id',
+                'sri.is_manual',
+                'sri.qty',
+                'sri.line_total',
+                'sri.item_discount',
+                'sri.color',
+                'sr.sale_id',
+                'sr.bill_amount',
+                'sr.extra_discount',
+                $hasReturnPurchPriceCol ? 'sri.purchase_price' : DB::raw('NULL as purchase_price')
+            )->get();
+
+            foreach ($custRetItems as $rItem) {
+                if ($rItem->is_manual) {
+                    $rNet = (float) $rItem->line_total - (float) ($rItem->item_discount ?? 0);
+                    if ((float) ($rItem->bill_amount ?? 0) > 0 && (float) ($rItem->extra_discount ?? 0) > 0) {
+                        $rNet -= ((float) $rItem->extra_discount * ((float) $rItem->line_total / (float) $rItem->bill_amount));
+                    }
+                    $custRevenue -= $rNet;
+                    $custCogs -= ((float) $rItem->qty * (float) ($rItem->purchase_price ?? 0));
+                } else {
+                    $fallbackUnit = $avgPriceMap[$rItem->product_id] ?? 0;
+                    [$rNet, $rCost] = $calcReturnNetAndCost($rItem, $rItem->product_id, $fallbackUnit);
+                    $custRevenue -= $rNet;
+                    $custCogs -= $rCost;
+                }
+            }
+
             $custProfit = $custRevenue - $custCogs;
 
             if ($custRevenue > 0) {
@@ -2615,7 +2725,7 @@ class ReportingController extends Controller
                 ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
                 ->leftJoin('products', 'products.id', '=', 'sale_items.product_id')
                 ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
-                ->whereIn('sales.sale_status', ['posted', 'returned'])
+                ->whereIn('sales.sale_status', ['posted'])
                 ->whereNotNull('sale_items.serials')
                 ->where('sale_items.serials', '!=', '')
                 ->where('sale_items.serials', '!=', '[]');
@@ -2793,12 +2903,12 @@ class ReportingController extends Controller
             $totalIncentiveIncome = $backupIncome + $annualIncome;
         }
 
-        // 6B. Purchase Discount Received (Vendor Order Discount as Income in P&L)
+        // 6B. Purchase Discount Received (Vendor Order Discount as Income in P&L - exclude fully Returned purchases)
         $totalPurchaseDiscount = 0;
         if ((!$customerId || $customerId === 'all') && (!$productId || $productId === 'all') && (!$categoryId || $categoryId === 'all')) {
             if (\Illuminate\Support\Facades\Schema::hasColumn('purchases', 'order_discount')) {
                 $totalPurchaseDiscount = (float) DB::table('purchases')
-                    ->whereIn('status_purchase', ['approved', 'Returned'])
+                    ->whereIn('status_purchase', ['approved', 'posted', 'Partial'])
                     ->whereNull('deleted_at')
                     ->whereBetween('purchase_date', [$startDateOnly, $endDateOnly])
                     ->sum('order_discount');
@@ -4835,7 +4945,39 @@ class ReportingController extends Controller
             COALESCE(SUM(purchase_items.line_total), 0) as total_net_amount
         "))->first();
 
-        return [(float) $result->total_qty, (float) $result->total_net_amount];
+        // Subtract Purchase Returns in the same filter scope
+        $retQuery = DB::table('purchase_return_items as pri')
+            ->join('purchase_returns as pr', 'pr.id', '=', 'pri.purchase_return_id')
+            ->where('pri.product_id', $productId);
+
+        if ($warehouseId && $warehouseId !== 'all') {
+            $retQuery->where('pr.warehouse_id', $warehouseId);
+        }
+
+        if (is_array($dateFilter) && !empty($dateFilter)) {
+            if (isset($dateFilter['before']) && !empty($dateFilter['before'])) {
+                $before = substr($dateFilter['before'], 0, 10);
+                $retQuery->whereRaw("COALESCE(pr.return_date, DATE(pr.created_at)) <= ?", [$before]);
+            }
+            if (isset($dateFilter['from']) && !empty($dateFilter['from'])) {
+                $from = substr($dateFilter['from'], 0, 10);
+                $retQuery->whereRaw("COALESCE(pr.return_date, DATE(pr.created_at)) >= ?", [$from]);
+            }
+            if (isset($dateFilter['to']) && !empty($dateFilter['to'])) {
+                $to = substr($dateFilter['to'], 0, 10);
+                $retQuery->whereRaw("COALESCE(pr.return_date, DATE(pr.created_at)) <= ?", [$to]);
+            }
+        }
+
+        $retResult = $retQuery->select(DB::raw("
+            COALESCE(SUM(pri.qty), 0) as ret_qty,
+            COALESCE(SUM(pri.line_total), 0) as ret_amount
+        "))->first();
+
+        $netQty = max(0.0, (float) $result->total_qty - (float) ($retResult->ret_qty ?? 0));
+        $netAmount = max(0.0, (float) $result->total_net_amount - (float) ($retResult->ret_amount ?? 0));
+
+        return [$netQty, $netAmount];
     }
 
     /**

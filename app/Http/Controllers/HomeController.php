@@ -305,7 +305,7 @@ class HomeController extends Controller
                     ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
                     ->leftJoin('products', 'products.id', '=', 'sale_items.product_id')
                     ->whereBetween('sales.created_at', [$startDtStr, $endDtStr])
-                    ->whereNotIn('sales.sale_status', ['cancelled', 'returned'])
+                    ->whereIn('sales.sale_status', ['posted', 'returned'])
                     ->select(
                         'sale_items.product_id',
                         'sale_items.price',
@@ -406,6 +406,7 @@ class HomeController extends Controller
                         'sale_return_items.product_id',
                         'sale_return_items.qty',
                         'sale_return_items.line_total',
+                        'sale_return_items.item_discount',
                         'sale_return_items.color',
                         'sale_return_items.is_manual',
                         'sale_return_items.purchase_price as manual_purchase_price',
@@ -417,7 +418,7 @@ class HomeController extends Controller
 
                 foreach ($saleReturnsQuery as $sr) {
                     $qty = (float)($sr->qty ?? 1);
-                    if ($sr->is_manual) {
+                    if ((float) ($sr->manual_purchase_price ?? 0) > 0) {
                         $purchPrice = (float) $sr->manual_purchase_price;
                     } else {
                         $purchPrice = $dashAvgMap[$sr->product_id] ?? 0;
@@ -439,7 +440,7 @@ class HomeController extends Controller
                         }
                     }
 
-                    $totRev -= (float) $sr->line_total;
+                    $totRev -= ((float) $sr->line_total - (float) ($sr->item_discount ?? 0));
                     $totCost -= ($purchPrice * $qty);
                 }
 

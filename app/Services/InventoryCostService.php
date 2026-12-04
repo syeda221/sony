@@ -108,6 +108,7 @@ class InventoryCostService
         $hasSerialCol = Schema::hasColumn('sale_items', 'serials');
         $hasBatchCol = Schema::hasColumn('sale_items', 'batch_id');
         $hasSalePurchCol = Schema::hasColumn('sale_items', 'purchase_price');
+        $hasSaleManualCol = Schema::hasColumn('sale_items', 'is_manual');
 
         $saleQuery = DB::table('sale_items as si')
             ->join('sales as s', 's.id', '=', 'si.sale_id')
@@ -123,6 +124,7 @@ class InventoryCostService
 
         $saleCols = [
             'si.id as sale_item_id',
+            'si.sale_id',
             'si.total_pieces',
             'si.color',
             's.created_at as s_created_at',
@@ -130,6 +132,7 @@ class InventoryCostService
             $hasSerialCol ? 'si.serials' : DB::raw('NULL as serials'),
             $hasBatchCol ? 'si.batch_id' : DB::raw('NULL as batch_id'),
             $hasSalePurchCol ? 'si.purchase_price' : DB::raw('NULL as purchase_price'),
+            $hasSaleManualCol ? 'si.is_manual' : DB::raw('0 as is_manual'),
         ];
 
         $saleItems = $saleQuery->select($saleCols)->get();
@@ -153,16 +156,19 @@ class InventoryCostService
                 'ts' => $sDate . ' ' . ($sTime ?: '23:59:59'),
                 'order' => 2,
                 'type' => 'sale',
+                'sale_id' => (int) $sItem->sale_id,
                 'sale_item_id' => (int) $sItem->sale_item_id,
                 'qty' => $pieces,
                 'serials' => $sItem->serials ?? null,
                 'batch_id' => $sItem->batch_id ?? null,
                 'purchase_price' => $sItem->purchase_price ?? null,
+                'is_manual' => (int) ($sItem->is_manual ?? 0),
             ];
         }
 
         // 4. Sale Returns
         $hasRetPurchCol = Schema::hasColumn('sale_return_items', 'purchase_price');
+        $hasRetManualCol = Schema::hasColumn('sale_return_items', 'is_manual');
         $retQuery = DB::table('sale_return_items as sri')
             ->join('sale_returns as sr', 'sr.id', '=', 'sri.sale_return_id')
             ->where('sri.product_id', $productId);
@@ -172,10 +178,12 @@ class InventoryCostService
         }
 
         $retItems = $retQuery->select(
+            'sr.sale_id',
             'sri.qty',
             'sri.color',
             'sr.created_at as sr_created_at',
-            $hasRetPurchCol ? 'sri.purchase_price' : DB::raw('NULL as purchase_price')
+            $hasRetPurchCol ? 'sri.purchase_price' : DB::raw('NULL as purchase_price'),
+            $hasRetManualCol ? 'sri.is_manual' : DB::raw('0 as is_manual')
         )->get();
 
         foreach ($retItems as $rItem) {
@@ -190,8 +198,10 @@ class InventoryCostService
                 'ts' => (string) ($rItem->sr_created_at ?? '1970-01-01 00:00:00'),
                 'order' => 3,
                 'type' => 'sale_return',
+                'sale_id' => $rItem->sale_id ? (int) $rItem->sale_id : null,
                 'qty' => $pieces,
                 'purchase_price' => $rItem->purchase_price ?? null,
+                'is_manual' => (int) ($rItem->is_manual ?? 0),
             ];
         }
 
@@ -263,6 +273,7 @@ class InventoryCostService
         $runningQty = 0.0;
         $runningValue = 0.0;
         $soldCogsMap = [];
+        $soldBySale = [];
 
         foreach ($events as $ev) {
             if ($ev['type'] === 'in') {
@@ -290,22 +301,42 @@ class InventoryCostService
                     if ($batchCost > 0) {
                         $cost = $pieces * $batchCost;
                     }
-                } elseif (!empty($ev['purchase_price']) && (float) $ev['purchase_price'] > 0) {
+                } elseif (!empty($ev['is_manual']) && !empty($ev['purchase_price']) && (float) $ev['purchase_price'] > 0) {
                     $cost = $pieces * (float) $ev['purchase_price'];
                 }
 
                 if ($cost === null) {
-                    $avgNow = $runningQty > 0 ? ($runningValue / $runningQty) : $defaultCost;
+                    if ($runningQty > 0) {
+                        $avgNow = $runningValue / $runningQty;
+                    } elseif (!empty($ev['purchase_price']) && (float) $ev['purchase_price'] > 0) {
+                        $avgNow = (float) $ev['purchase_price'];
+                    } else {
+                        $avgNow = $defaultCost;
+                    }
                     $cost = $pieces * $avgNow;
                 }
 
                 $soldCogsMap[$ev['sale_item_id']] = $cost;
+                if (!empty($ev['sale_id'])) {
+                    $sid = (int) $ev['sale_id'];
+                    if (!isset($soldBySale[$sid])) {
+                        $soldBySale[$sid] = ['qty' => 0.0, 'cost' => 0.0];
+                    }
+                    $soldBySale[$sid]['qty'] += $pieces;
+                    $soldBySale[$sid]['cost'] += $cost;
+                }
                 $runningQty = max(0.0, $runningQty - $pieces);
                 $runningValue = $runningQty > 0 ? max(0.0, $runningValue - $cost) : 0.0;
             } elseif ($ev['type'] === 'sale_return') {
-                $rUnit = (!empty($ev['purchase_price']) && (float) $ev['purchase_price'] > 0)
-                    ? (float) $ev['purchase_price']
-                    : ($runningQty > 0 ? ($runningValue / $runningQty) : $defaultCost);
+                $rUnit = null;
+                $sid = !empty($ev['sale_id']) ? (int) $ev['sale_id'] : 0;
+                if (empty($ev['is_manual']) && $sid > 0 && isset($soldBySale[$sid]) && $soldBySale[$sid]['qty'] > 0) {
+                    $rUnit = $soldBySale[$sid]['cost'] / $soldBySale[$sid]['qty'];
+                } elseif (!empty($ev['purchase_price']) && (float) $ev['purchase_price'] > 0) {
+                    $rUnit = (float) $ev['purchase_price'];
+                } else {
+                    $rUnit = $runningQty > 0 ? ($runningValue / $runningQty) : $defaultCost;
+                }
                 $runningQty += $ev['qty'];
                 $runningValue += ($ev['qty'] * $rUnit);
             } elseif ($ev['type'] === 'purchase_return') {

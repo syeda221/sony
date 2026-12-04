@@ -319,20 +319,16 @@ class SaleReturnController extends Controller
                 $boxes = floor($qty / $ppb);
                 $loosePieces = $qty % $ppb;
 
-                // Create Return Item
-                SaleReturnItem::create([
-                    'sale_return_id' => $return->id,
-                    'product_id' => $productId,
-                    'color' => $request->color[$idx] ?? null,
-                    'warehouse_id' => $validated['warehouse_id'],
-                    'qty' => $qty,
-                    'boxes' => $boxes + ($loosePieces / $ppb), // Decimal boxes
-                    'loose_pieces' => $loosePieces,
-                    'price' => $price,
-                    'item_discount' => $itemDisc,
-                    'unit' => 'pc',
-                    'line_total' => $lineTotal,
-                ]);
+                // Determine original unit purchase cost (Serial -> Batch -> SaleItem -> Perpetual Cost -> Product default)
+                $origItem = null;
+                $restoredSerials = [];
+                if ($sale) {
+                    $origItem = $sale->items->where('product_id', $productId)
+                        ->first(function ($si) use ($request, $idx) {
+                            $reqColor = $request->color[$idx] ?? null;
+                            return empty($reqColor) || ($si->color === $reqColor);
+                        }) ?? $sale->items->where('product_id', $productId)->first();
+                }
 
                 // Calculate Stock Qty with Variant Conv Factor
                 $stockQty = $qty;
@@ -350,6 +346,73 @@ class SaleReturnController extends Controller
                         } catch (\Exception $e) {}
                     }
                 }
+
+                // Restore serials back to available in the return warehouse if original sale had serials
+                if ($origItem && !empty($origItem->serials)) {
+                    $serialsArr = is_string($origItem->serials) ? json_decode($origItem->serials, true) : (array) $origItem->serials;
+                    if (is_array($serialsArr) && count($serialsArr) > 0) {
+                        $restoredSerials = array_slice($serialsArr, 0, (int) $stockQty);
+                        \App\Models\ProductSerial::where('product_id', $productId)
+                            ->whereIn('serial_number', $restoredSerials)
+                            ->update([
+                                'status' => 'available',
+                                'warehouse_id' => $validated['warehouse_id'],
+                            ]);
+                    }
+                }
+
+                $unitPurchasePrice = 0;
+                if (!empty($restoredSerials)) {
+                    $serialCosts = \App\Models\ProductSerial::where('product_id', $productId)
+                        ->whereIn('serial_number', $restoredSerials)
+                        ->pluck('cost_price')
+                        ->filter(fn($c) => $c !== null && (float) $c > 0);
+                    if ($serialCosts->count() > 0) {
+                        $unitPurchasePrice = (float) $serialCosts->avg();
+                    }
+                }
+                if ($unitPurchasePrice <= 0 && $origItem && !empty($origItem->batch_id)) {
+                    $unitPurchasePrice = (float) (\App\Models\ProductBatch::where('id', $origItem->batch_id)->value('cost_price') ?? 0);
+                }
+                if ($unitPurchasePrice <= 0 && $origItem && !empty($origItem->is_manual) && !empty($origItem->purchase_price) && (float) $origItem->purchase_price > 0) {
+                    $unitPurchasePrice = (float) $origItem->purchase_price;
+                }
+                if ($unitPurchasePrice <= 0 && $origItem && (float) ($origItem->total_pieces ?? 0) > 0) {
+                    try {
+                        $pState = app(\App\Services\InventoryCostService::class)->computePerpetualState((int) $productId);
+                        if (isset($pState['sold_cogs_map'][$origItem->id])) {
+                            $unitPurchasePrice = (float) $pState['sold_cogs_map'][$origItem->id] / (float) $origItem->total_pieces;
+                        }
+                    } catch (\Throwable $e) {}
+                }
+                if ($unitPurchasePrice <= 0 && $origItem && !empty($origItem->purchase_price) && (float) $origItem->purchase_price > 0) {
+                    $unitPurchasePrice = (float) $origItem->purchase_price;
+                }
+                if ($unitPurchasePrice <= 0) {
+                    try {
+                        $unitPurchasePrice = (float) app(\App\Services\InventoryCostService::class)->getCurrentUnitCostForSale(
+                            (int) $productId,
+                            $validated['return_date'] ?? null,
+                            $sale?->id
+                        );
+                    } catch (\Throwable $e) {}
+                }
+
+                // Create Return Item
+                SaleReturnItem::create([
+                    'sale_return_id' => $return->id,
+                    'product_id' => $productId,
+                    'purchase_price' => $unitPurchasePrice > 0 ? round($unitPurchasePrice, 2) : null,
+                    'color' => $request->color[$idx] ?? null,
+                    'warehouse_id' => $validated['warehouse_id'],
+                    'qty' => $qty,
+                    'boxes' => $boxes + ($loosePieces / $ppb), // Decimal boxes
+                    'loose_pieces' => $loosePieces,
+                    'price' => $price,
+                    'item_discount' => $itemDisc,
+                    'unit' => 'pc',
+                    'line_total' => $lineTotal,
+                ]);
 
                 // Update Stock (INCREMENT - goods coming back)
                 $stock = WarehouseStock::where('warehouse_id', $validated['warehouse_id'])
@@ -377,23 +440,6 @@ class SaleReturnController extends Controller
                         'quantity' => $stockQty / $ppb,
                         'price' => 0
                     ]);
-                }
-
-                // Restore serials back to available in the return warehouse if original sale had serials
-                if ($sale) {
-                    $origItem = $sale->items->where('product_id', $productId)->first();
-                    if ($origItem && !empty($origItem->serials)) {
-                        $serialsArr = is_string($origItem->serials) ? json_decode($origItem->serials, true) : (array) $origItem->serials;
-                        if (is_array($serialsArr) && count($serialsArr) > 0) {
-                            $toRestore = array_slice($serialsArr, 0, (int) $stockQty);
-                            \App\Models\ProductSerial::where('product_id', $productId)
-                                ->whereIn('serial_number', $toRestore)
-                                ->update([
-                                    'status' => 'available',
-                                    'warehouse_id' => $validated['warehouse_id'],
-                                ]);
-                        }
-                    }
                 }
 
                 // Stock Movement (IN - goods returned to warehouse)
@@ -474,6 +520,7 @@ class SaleReturnController extends Controller
             $return->update([
                 'bill_amount' => $subtotal,
                 'item_discount' => $totalItemDiscount,
+                'extra_discount' => (float) ($request->extra_discount ?? 0),
                 'net_amount' => $netAmount,
                 'paid' => $totalPaid,
                 'balance' => $netAmount - $totalPaid,
