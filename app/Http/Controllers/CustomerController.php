@@ -318,9 +318,12 @@ class CustomerController extends Controller
                 $vendor = \App\Models\Vendor::find($customer->linked_vendor_id);
             }
             if (!$vendor) {
-                $vendor = \App\Models\Vendor::where('name', $customer->customer_name)
-                    ->orWhere(function($q) use ($customer) {
-                        if (!empty($customer->mobile)) $q->where('phone', $customer->mobile);
+                $vendor = \App\Models\Vendor::whereNull('linked_customer_id')
+                    ->where(function ($q) use ($customer) {
+                        $q->where('name', $customer->customer_name);
+                        if (!empty($customer->mobile)) {
+                            $q->orWhere('phone', $customer->mobile);
+                        }
                     })->first();
             }
 
@@ -341,6 +344,7 @@ class CustomerController extends Controller
                     'email' => $customer->email_address,
                     'cnic' => $customer->cnic,
                     'address' => $customer->address,
+                    'opening_balance' => 0,
                     'party_type' => 'both',
                     'linked_customer_id' => $customer->id,
                 ]);
@@ -371,75 +375,16 @@ class CustomerController extends Controller
     {
         try {
             $balanceService = app(\App\Services\BalanceService::class);
-            $journalService = app(\App\Services\JournalEntryService::class);
-            $arId = $balanceService->getAccountsReceivableId();
-            $entryDate = $customer->created_at ? $customer->created_at->format('Y-m-d') : now()->format('Y-m-d');
 
-            // 1. Find existing Opening Balance Journal Entry
-            $obJournal = JournalEntry::where(function ($q) use ($customer) {
-                $q->where('source_type', Customer::class)->where('source_id', $customer->id);
-            })
-            ->where(function ($q) {
-                $q->where('description', 'Opening Balance')
-                  ->orWhere('description', 'LIKE', 'Opening Balance%');
-            })
-            ->first();
-
-            if (!$obJournal) {
-                $obJournal = JournalEntry::where('party_type', Customer::class)
-                    ->where('party_id', $customer->id)
-                    ->where(function ($q) {
-                        $q->where('description', 'Opening Balance')
-                          ->orWhere('description', 'LIKE', 'Opening Balance%');
-                    })
-                    ->first();
-            }
-
-            if ($newOpening > 0) {
-                if ($obJournal) {
-                    $diff = $newOpening - (float) $obJournal->debit;
-                    if ($diff != 0) {
-                        $account = \App\Models\Account::find($obJournal->account_id ?: $arId);
-                        if ($account) {
-                            $account->current_balance = ($account->current_balance ?? 0) + $diff;
-                            $account->save();
-                        }
-                        $obJournal->debit = $newOpening;
-                        $obJournal->credit = 0;
-                        $obJournal->account_id = $obJournal->account_id ?: $arId;
-                        $obJournal->party_type = Customer::class;
-                        $obJournal->party_id = $customer->id;
-                        $obJournal->source_type = Customer::class;
-                        $obJournal->source_id = $customer->id;
-                        $obJournal->save();
-                    }
-                } else {
-                    $journalService->recordEntry(
-                        $customer,
-                        $arId,
-                        $newOpening, // Debit (Asset)
-                        0,           // Credit
-                        "Opening Balance",
-                        $entryDate,
-                        $customer
-                    );
-                }
-            } else {
-                if ($obJournal) {
-                    $account = \App\Models\Account::find($obJournal->account_id);
-                    if ($account) {
-                        $account->current_balance = ($account->current_balance ?? 0) - (float) $obJournal->debit + (float) $obJournal->credit;
-                        $account->save();
-                    }
-                    $obJournal->delete();
-                }
-            }
+            // 1. Sync balanced double-entry Opening Balance Journal Entries (Dr AR / Cr Opening Balance Capital)
+            $balanceService->syncCustomerOpeningBalanceJournal($customer, $newOpening);
 
             // 2. Sync CustomerLedger
             $obLedger = CustomerLedger::where('customer_id', $customer->id)
                 ->where(function ($q) {
-                    $q->where('previous_balance', 0)->where('opening_balance', '>', 0)
-                      ->orWhere('description', 'Opening Balance');
+                    $q->where(function ($sq) {
+                        $sq->where('previous_balance', 0)->where('opening_balance', '>', 0);
+                    })->orWhere('description', 'Opening Balance');
                 })
                 ->first();
 

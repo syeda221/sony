@@ -3510,11 +3510,18 @@ class ReportingController extends Controller
         $group = $this->buildCustomerLedgerGroup($customer, $start, $end, $balanceService);
 
         // Check if customer is both (Customer & Vendor)
-        $isBoth = ($customer->party_type ?? '') === 'both' || !empty($customer->linked_vendor_id);
-        $linkedVendor = $isBoth ? \App\Models\Vendor::find($customer->linked_vendor_id) : null;
+        $linkedVendor = $customer->linked_vendor_id
+            ? \App\Models\Vendor::find($customer->linked_vendor_id)
+            : \App\Models\Vendor::where('linked_customer_id', $customer->id)->first();
+        $isBoth = ($customer->party_type ?? '') === 'both' || !empty($linkedVendor);
         $combinedLedger = null;
         if ($isBoth) {
-            $combinedLedger = $balanceService->getCombinedPartyLedger($customer->id, $customer->linked_vendor_id, $start, $end);
+            $combinedLedger = $balanceService->getCombinedPartyLedger(
+                $customer->id,
+                $linkedVendor ? $linkedVendor->id : $customer->linked_vendor_id,
+                $start,
+                $end
+            );
         }
 
         return response()->json([
@@ -3733,11 +3740,18 @@ class ReportingController extends Controller
         $group = $this->buildVendorMainGroup($vendor, $start, $end, $balanceService);
 
         // Check if vendor is both (Customer & Vendor)
-        $isBoth = ($vendor->party_type ?? '') === 'both' || !empty($vendor->linked_customer_id);
-        $linkedCustomer = $isBoth ? \App\Models\Customer::find($vendor->linked_customer_id) : null;
+        $linkedCustomer = $vendor->linked_customer_id
+            ? \App\Models\Customer::find($vendor->linked_customer_id)
+            : \App\Models\Customer::where('linked_vendor_id', $vendor->id)->first();
+        $isBoth = ($vendor->party_type ?? '') === 'both' || !empty($linkedCustomer);
         $combinedLedger = null;
         if ($isBoth) {
-            $combinedLedger = $balanceService->getCombinedPartyLedger($vendor->linked_customer_id, $vendor->id, $start, $end);
+            $combinedLedger = $balanceService->getCombinedPartyLedger(
+                $linkedCustomer ? $linkedCustomer->id : $vendor->linked_customer_id,
+                $vendor->id,
+                $start,
+                $end
+            );
         }
 
         return response()->json([
@@ -4047,9 +4061,12 @@ class ReportingController extends Controller
 
     private function buildTrialBalanceData(string $fromDateOnly, string $toDateOnly): array
     {
-        // Fetch all active accounts from Chart of Accounts with their head info
+        $balanceService = app(\App\Services\BalanceService::class);
+        $arId = $balanceService->getAccountsReceivableId();
+        $apId = $balanceService->getAccountsPayableId();
+
+        // Fetch all accounts from Chart of Accounts with their head info (do not drop inactive accounts that still carry JEs)
         $accounts = \App\Models\Account::with('head')
-            ->where('status', 1)
             ->orderBy('head_id', 'asc')
             ->orderBy('title', 'asc')
             ->get();
@@ -4123,17 +4140,39 @@ class ReportingController extends Controller
         $rows = [];
         $totalDebit = 0.0;
         $totalCredit = 0.0;
+        $postedJeNetByAccount = [];
+        $postedJeTotalDr = 0.0;
+        $postedJeTotalCr = 0.0;
+        $accountOpeningDetails = [];
+        $sumAccountOpeningSigned = 0.0;
         $sno = 1;
 
         foreach ($accounts as $acc) {
             $opening = (float) ($acc->opening_balance ?? 0);
             $openingSigned = $acc->isCreditNormal() ? -$opening : $opening;
+            if (abs($opening) > 0.005) {
+                $sumAccountOpeningSigned += $openingSigned;
+                $accountOpeningDetails[] = $acc->title . ' (' . number_format($opening, 2) . ')';
+            }
 
             $prior = $priorSums->get($acc->id);
-            $priorNet = $prior ? ((float) $prior->total_debit - (float) $prior->total_credit) : 0.0;
+            $priorDr = $prior ? (float) $prior->total_debit : 0.0;
+            $priorCr = $prior ? (float) $prior->total_credit : 0.0;
+            $priorNet = $priorDr - $priorCr;
 
             $period = $periodSums->get($acc->id);
-            $periodNet = $period ? ((float) $period->total_debit - (float) $period->total_credit) : 0.0;
+            $periodDr = $period ? (float) $period->total_debit : 0.0;
+            $periodCr = $period ? (float) $period->total_credit : 0.0;
+            $periodNet = $periodDr - $periodCr;
+
+            $postedJeTotalDr += ($priorDr + $periodDr);
+            $postedJeTotalCr += ($priorCr + $periodCr);
+            $postedJeNetByAccount[$acc->id] = $priorNet + $periodNet;
+
+            // Keep active status behavior unless non-zero closing balance exists
+            if ((int) $acc->status !== 1 && abs($openingSigned + $priorNet + $periodNet) < 0.005) {
+                continue;
+            }
 
             $closingNet = round($openingSigned + $priorNet + $periodNet, 2);
 
@@ -4160,6 +4199,122 @@ class ReportingController extends Controller
         $totalCredit = round($totalCredit, 2);
         $difference = round($totalDebit - $totalCredit, 2);
 
+        // Party Sub-ledger & "Both" Party Reconciliation as of toDateOnly
+        $custBalances = $postedJournalQuery()
+            ->where('je.party_type', \App\Models\Customer::class)
+            ->whereDate('je.entry_date', '<=', $toDateOnly)
+            ->groupBy('je.party_id')
+            ->selectRaw('je.party_id, COALESCE(SUM(je.debit) - SUM(je.credit), 0) as balance')
+            ->pluck('balance', 'party_id');
+
+        $vendBalances = $postedJournalQuery()
+            ->where('je.party_type', \App\Models\Vendor::class)
+            ->where('je.account_id', $apId)
+            ->whereDate('je.entry_date', '<=', $toDateOnly)
+            ->groupBy('je.party_id')
+            ->selectRaw('je.party_id, COALESCE(SUM(je.credit) - SUM(je.debit), 0) as balance')
+            ->pluck('balance', 'party_id');
+
+        $allCustomers = DB::table('customers')->select('id', 'customer_name', 'party_type', 'linked_vendor_id', 'opening_balance')->get();
+        $allVendors = DB::table('vendors')->select('id', 'name', 'party_type', 'linked_customer_id', 'opening_balance')->get();
+        $vendorsById = $allVendors->keyBy('id');
+        $revVendByCust = [];
+        foreach ($allVendors as $v) {
+            if (!empty($v->linked_customer_id)) {
+                $revVendByCust[(int) $v->linked_customer_id] = $v;
+            }
+        }
+
+        $grossReceivables = 0.0;
+        $grossPayables = 0.0;
+        $netReceivables = 0.0;
+        $netPayables = 0.0;
+        $bothParties = [];
+        $handledVendorIds = [];
+
+        foreach ($allCustomers as $c) {
+            $cBal = (float) ($custBalances[$c->id] ?? 0);
+            $grossReceivables += $cBal;
+
+            $lv = null;
+            if (!empty($c->linked_vendor_id) && isset($vendorsById[$c->linked_vendor_id])) {
+                $lv = $vendorsById[$c->linked_vendor_id];
+            } elseif (isset($revVendByCust[(int) $c->id])) {
+                $lv = $revVendByCust[(int) $c->id];
+            }
+
+            if ($lv) {
+                $handledVendorIds[(int) $lv->id] = true;
+                $vBal = (float) ($vendBalances[$lv->id] ?? 0);
+                $grossPayables += $vBal;
+                $net = $cBal - $vBal;
+                if ($net > 0.005) {
+                    $netReceivables += $net;
+                } elseif ($net < -0.005) {
+                    $netPayables += abs($net);
+                }
+
+                $bothParties[] = [
+                    'code' => sprintf('C%04d / V%04d', $c->id, $lv->id),
+                    'name' => $c->customer_name,
+                    'customer_balance' => round($cBal, 2),
+                    'vendor_balance' => round($vBal, 2),
+                    'net_balance' => round(abs($net), 2),
+                    'net_side' => abs($net) < 0.005 ? 'Settled' : ($net > 0 ? 'Receivable (Dr)' : 'Payable (Cr)'),
+                    'ledger_url' => route('report.customer.ledger', ['customer_id' => $c->id]),
+                ];
+            } else {
+                if ($cBal > 0.005) {
+                    $netReceivables += $cBal;
+                } elseif ($cBal < -0.005) {
+                    $netPayables += abs($cBal);
+                }
+            }
+        }
+
+        foreach ($allVendors as $v) {
+            if (isset($handledVendorIds[(int) $v->id])) {
+                continue;
+            }
+            $vBal = (float) ($vendBalances[$v->id] ?? 0);
+            $grossPayables += $vBal;
+            if ($vBal > 0.005) {
+                $netPayables += $vBal;
+            } elseif ($vBal < -0.005) {
+                $netReceivables += abs($vBal);
+            }
+        }
+
+        $glArNet = (float) ($postedJeNetByAccount[$arId] ?? 0);
+        $glApNet = -(float) ($postedJeNetByAccount[$apId] ?? 0);
+
+        $unpostedCustomerObs = [];
+        foreach ($allCustomers as $c) {
+            if (abs((float) ($c->opening_balance ?? 0)) > 0.005) {
+                $hasJe = DB::table('journal_entries')
+                    ->where('party_type', \App\Models\Customer::class)
+                    ->where('party_id', $c->id)
+                    ->where('description', 'LIKE', 'Opening Balance%')
+                    ->exists();
+                if (!$hasJe) {
+                    $unpostedCustomerObs[] = $c->customer_name . ' (' . number_format((float) $c->opening_balance, 2) . ')';
+                }
+            }
+        }
+        $unpostedVendorObs = [];
+        foreach ($allVendors as $v) {
+            if (abs((float) ($v->opening_balance ?? 0)) > 0.005) {
+                $hasJe = DB::table('journal_entries')
+                    ->where('party_type', \App\Models\Vendor::class)
+                    ->where('party_id', $v->id)
+                    ->where('description', 'LIKE', 'Opening Balance%')
+                    ->exists();
+                if (!$hasJe) {
+                    $unpostedVendorObs[] = $v->name . ' (' . number_format((float) $v->opening_balance, 2) . ')';
+                }
+            }
+        }
+
         return [
             'from_date'    => $fromDateOnly,
             'to_date'      => $toDateOnly,
@@ -4168,6 +4323,24 @@ class ReportingController extends Controller
             'total_credit' => $totalCredit,
             'difference'   => $difference,
             'is_balanced'  => abs($difference) < 0.01,
+            'party_reconciliation' => [
+                'posted_je_debit' => round($postedJeTotalDr, 2),
+                'posted_je_credit' => round($postedJeTotalCr, 2),
+                'posted_je_diff' => round($postedJeTotalDr - $postedJeTotalCr, 2),
+                'unbalanced_account_opening_sum' => round($sumAccountOpeningSigned, 2),
+                'account_opening_details' => $accountOpeningDetails,
+                'gl_ar_net' => round($glArNet, 2),
+                'subledger_ar_gross' => round($grossReceivables, 2),
+                'ar_variance' => round($glArNet - $grossReceivables, 2),
+                'gl_ap_net' => round($glApNet, 2),
+                'subledger_ap_gross' => round($grossPayables, 2),
+                'ap_variance' => round($glApNet - $grossPayables, 2),
+                'net_receivables_bs' => round($netReceivables, 2),
+                'net_payables_bs' => round($netPayables, 2),
+                'both_parties' => $bothParties,
+                'unposted_customer_obs' => $unpostedCustomerObs,
+                'unposted_vendor_obs' => $unpostedVendorObs,
+            ],
         ];
     }
 
@@ -4322,40 +4495,53 @@ class ReportingController extends Controller
 
         foreach ($customers as $c) {
             $custBal = (float) $balanceService->getCustomerBalanceAsOfDate($c->id, $dateOnly);
-            
+
             // Check if this customer is linked to a vendor (Party Type = Both)
             $linkedVendorId = $c->linked_vendor_id;
             if (!$linkedVendorId) {
                 // Also check reverse link from vendors table
-                $revVend = $vendors->firstWhere('linked_customer_id', $c->id);
-                if ($revVend) $linkedVendorId = $revVend->id;
+                $revVend = $vendors->firstWhere('linked_customer_id', $c->id)
+                    ?: \App\Models\Vendor::where('linked_customer_id', $c->id)->first();
+                if ($revVend) {
+                    $linkedVendorId = $revVend->id;
+                }
             }
 
             if ($linkedVendorId) {
-                $processedLinkedVendorIds[] = $linkedVendorId;
+                $processedLinkedVendorIds[] = (int) $linkedVendorId;
                 $vendBal = (float) $balanceService->getVendorBalanceAsOfDate($linkedVendorId, $dateOnly);
-                
+
                 // Net balance: (Receivable - Payable)
                 // If Net > 0 => We still have net receivable from this party (goes to Assets)
                 // If Net < 0 => We owe them net payable (goes to Liabilities)
                 $net = $custBal - $vendBal;
-                if ($net > 0) {
+                if ($net > 0.005) {
                     $totalReceivables += $net;
-                } elseif ($net < 0) {
+                } elseif ($net < -0.005) {
                     $totalPayables += abs($net);
                 }
             } else {
-                $totalReceivables += $custBal;
+                // Standalone customer: positive => AR Asset, negative (advance/overpayment) => Liability
+                if ($custBal > 0.005) {
+                    $totalReceivables += $custBal;
+                } elseif ($custBal < -0.005) {
+                    $totalPayables += abs($custBal);
+                }
             }
         }
 
         // Now process remaining standalone vendors (not linked to any customer)
         foreach ($vendors as $v) {
-            if (in_array($v->id, $processedLinkedVendorIds)) {
+            if (in_array((int) $v->id, $processedLinkedVendorIds, true)) {
                 continue;
             }
             $vendBal = (float) $balanceService->getVendorBalanceAsOfDate($v->id, $dateOnly);
-            $totalPayables += $vendBal;
+            // Standalone vendor: positive => AP Liability, negative (advance to vendor) => Asset
+            if ($vendBal > 0.005) {
+                $totalPayables += $vendBal;
+            } elseif ($vendBal < -0.005) {
+                $totalReceivables += abs($vendBal);
+            }
         }
 
         // Sales Officer Commission Payable (Excluded from Current Liabilities as requested)
@@ -4604,6 +4790,7 @@ class ReportingController extends Controller
             $priorStats = DB::table('journal_entries')
                 ->where('party_type', \App\Models\Vendor::class)
                 ->where('party_id', $v->id)
+                ->where('account_id', $apId)
                 ->where('entry_date', '<', $startDate)
                 ->where('description', 'NOT LIKE', 'Opening Balance%')
                 ->selectRaw('COALESCE(SUM(credit), 0) as credits, COALESCE(SUM(debit), 0) as debits')
@@ -4613,18 +4800,20 @@ class ReportingController extends Controller
             $priorDebits = (float) ($priorStats->debits ?? 0);
 
             $opening = $initialOpening + $priorCredits - $priorDebits;
-            
+
             $purchasesRaw = DB::table('purchases')
                 ->where('vendor_id', $v->id)
+                ->whereNull('deleted_at')
                 ->where('status_purchase', 'approved')
                 ->whereBetween('purchase_date', [$startDate, $endDate])
-                ->sum('net_amount');
+                ->selectRaw('COALESCE(SUM(net_amount), 0) + COALESCE(SUM(total_scheme_amount), 0) as total')
+                ->value('total');
 
             $returnsRaw = DB::table('purchase_returns')
                 ->where('vendor_id', $v->id)
                 ->whereBetween('return_date', [$startDate, $endDate])
                 ->sum('net_amount');
-            
+
             $purchases = (float) $purchasesRaw - (float) $returnsRaw;
 
             $paid = (float) \App\Models\JournalEntry::where('party_type', \App\Models\Vendor::class)
@@ -4632,14 +4821,20 @@ class ReportingController extends Controller
                 ->where('account_id', $apId)
                 ->whereBetween('entry_date', [$startDate, $dateEndParams])
                 ->where('description', 'NOT LIKE', 'Opening Balance%')
+                ->where('description', 'NOT LIKE', 'Debit Note for Return%')
+                ->where('description', 'NOT LIKE', 'Purchase Return%')
                 ->sum('debit');
-            
+
             $final = $opening + $purchases - $paid;
 
             if (abs($opening) > 0.01 || abs($purchases) > 0.01 || abs($paid) > 0.01 || abs($final) > 0.01) {
+                $isBothVendor = ($v->party_type ?? '') === 'both'
+                    || !empty($v->linked_customer_id)
+                    || \App\Models\Customer::where('linked_vendor_id', $v->id)->exists();
                 $rows[] = [
                     'sr' => count($rows) + 1,
                     'party' => $v->name,
+                    'is_both' => $isBothVendor,
                     'opening' => $opening,
                     'purchases' => $purchases,
                     'paid' => $paid,
@@ -4684,66 +4879,120 @@ class ReportingController extends Controller
         $apId = $balanceService->getAccountsPayableId();
         
         $parties = [];
-        
-        // Fetch Customers in 1 Batch Query
-        if ($reportType == 'BOTH' || $reportType == 'RECEIVABLE') {
-            $custBalances = DB::table('journal_entries')
-                ->where('party_type', \App\Models\Customer::class)
-                ->selectRaw('party_id, COALESCE(SUM(debit) - SUM(credit), 0) as balance')
-                ->groupBy('party_id')
-                ->pluck('balance', 'party_id');
+        $custBalances = DB::table('journal_entries')
+            ->where('party_type', \App\Models\Customer::class)
+            ->selectRaw('party_id, COALESCE(SUM(debit) - SUM(credit), 0) as balance')
+            ->groupBy('party_id')
+            ->pluck('balance', 'party_id');
 
-            $customers = DB::table('customers')
-                ->leftJoin('zones', 'customers.zone', '=', 'zones.id')
-                ->select('customers.*', 'zones.zone as zone_name')
-                ->get();
-            foreach ($customers as $c) {
-                if ($searchParty && stripos($c->customer_name, $searchParty) === false) continue;
-                if ($searchMobile && stripos($c->mobile, $searchMobile) === false) continue;
-                if ($searchZone && (string)$c->zone !== (string)$searchZone) continue;
-                if ($searchAddress && stripos($c->address, $searchAddress) === false) continue;
-                if ($request->province && $request->province !== 'all' && (string)$c->province !== (string)$request->province) continue;
-                if ($request->city && $request->city !== 'all' && (string)$c->city !== (string)$request->city) continue;
-                if ($request->area && $request->area !== 'all' && (string)$c->area !== (string)$request->area) continue;
-                
-                $balance = (float) ($custBalances[$c->id] ?? 0);
-                $parties[] = [
-                    'code' => sprintf("C%04d", $c->id),
-                    'title' => $c->customer_name,
-                    'mobile' => $c->mobile,
-                    'zone' => $c->zone_name,
-                    'address' => $c->address,
-                    'city' => $c->city ?? '',
-                    'area' => $c->area ?? '',
-                    'balance' => $balance,
-                    'type' => 'customer'
-                ];
+        $vendorBalances = DB::table('journal_entries')
+            ->where('party_type', \App\Models\Vendor::class)
+            ->where('account_id', $apId)
+            ->selectRaw('party_id, COALESCE(SUM(credit) - SUM(debit), 0) as balance')
+            ->groupBy('party_id')
+            ->pluck('balance', 'party_id');
+
+        $customers = DB::table('customers')
+            ->leftJoin('zones', 'customers.zone', '=', 'zones.id')
+            ->select('customers.*', 'zones.zone as zone_name')
+            ->get();
+
+        $vendors = DB::table('vendors')->get();
+        $vendorsById = $vendors->keyBy('id');
+        $revVendorByCustId = [];
+        foreach ($vendors as $v) {
+            if (!empty($v->linked_customer_id)) {
+                $revVendorByCustId[(int) $v->linked_customer_id] = $v;
             }
         }
 
-        // Fetch Vendors in 1 Batch Query
-        if (($reportType == 'BOTH' || $reportType == 'PAYABLE') && empty($searchZone)) {
-            $vendorBalances = DB::table('journal_entries')
-                ->where('party_type', \App\Models\Vendor::class)
-                ->where('account_id', $apId)
-                ->selectRaw('party_id, COALESCE(SUM(credit) - SUM(debit), 0) as balance')
-                ->groupBy('party_id')
-                ->pluck('balance', 'party_id');
+        $handledVendorIds = [];
 
-            $vendQuery = DB::table('vendors');
-            if ($request->province && $request->province !== 'all') $vendQuery->where('province', $request->province);
-            if ($request->city && $request->city !== 'all') $vendQuery->where('city', $request->city);
-            if ($request->area && $request->area !== 'all') $vendQuery->where('area', $request->area);
-            $vendors = $vendQuery->get();
+        foreach ($customers as $c) {
+            $linkedVendor = null;
+            if (!empty($c->linked_vendor_id) && isset($vendorsById[$c->linked_vendor_id])) {
+                $linkedVendor = $vendorsById[$c->linked_vendor_id];
+            } elseif (isset($revVendorByCustId[(int) $c->id])) {
+                $linkedVendor = $revVendorByCustId[(int) $c->id];
+            }
+
+            if ($linkedVendor) {
+                $handledVendorIds[(int) $linkedVendor->id] = true;
+            }
+
+            $custBal = (float) ($custBalances[$c->id] ?? 0);
+
+            if ($linkedVendor) {
+                // Match party search across either side of the linked account
+                if ($searchParty && stripos($c->customer_name, $searchParty) === false && stripos($linkedVendor->name, $searchParty) === false) continue;
+                if ($searchMobile && stripos((string) $c->mobile, $searchMobile) === false && stripos((string) $linkedVendor->phone, $searchMobile) === false) continue;
+                if ($searchZone && (string) $c->zone !== (string) $searchZone) continue;
+                if ($searchAddress && stripos((string) $c->address, $searchAddress) === false && stripos((string) $linkedVendor->address, $searchAddress) === false) continue;
+                if ($request->province && $request->province !== 'all' && (string) $c->province !== (string) $request->province && (string) ($linkedVendor->province ?? '') !== (string) $request->province) continue;
+                if ($request->city && $request->city !== 'all' && (string) $c->city !== (string) $request->city && (string) ($linkedVendor->city ?? '') !== (string) $request->city) continue;
+                if ($request->area && $request->area !== 'all' && (string) $c->area !== (string) $request->area && (string) ($linkedVendor->area ?? '') !== (string) $request->area) continue;
+
+                $vendBal = (float) ($vendorBalances[$linkedVendor->id] ?? 0);
+                $netBal = $custBal - $vendBal; // > 0 Receivable, < 0 Payable
+
+                $parties[] = [
+                    'code' => sprintf("C%04d / V%04d", $c->id, $linkedVendor->id),
+                    'title' => $c->customer_name,
+                    'mobile' => $c->mobile ?: $linkedVendor->phone,
+                    'zone' => $c->zone_name ?: '-',
+                    'address' => $c->address ?: $linkedVendor->address,
+                    'city' => $c->city ?? ($linkedVendor->city ?? ''),
+                    'area' => $c->area ?? ($linkedVendor->area ?? ''),
+                    'balance' => $netBal,
+                    'type' => 'both',
+                ];
+                continue;
+            }
+
+            // Standalone Customer (show in PAYABLE only if negative credit balance exists)
+            if ($reportType === 'PAYABLE' && $custBal >= -0.005) {
+                continue;
+            }
+            if ($searchParty && stripos($c->customer_name, $searchParty) === false) continue;
+            if ($searchMobile && stripos((string) $c->mobile, $searchMobile) === false) continue;
+            if ($searchZone && (string) $c->zone !== (string) $searchZone) continue;
+            if ($searchAddress && stripos((string) $c->address, $searchAddress) === false) continue;
+            if ($request->province && $request->province !== 'all' && (string) $c->province !== (string) $request->province) continue;
+            if ($request->city && $request->city !== 'all' && (string) $c->city !== (string) $request->city) continue;
+            if ($request->area && $request->area !== 'all' && (string) $c->area !== (string) $request->area) continue;
+
+            $parties[] = [
+                'code' => sprintf("C%04d", $c->id),
+                'title' => $c->customer_name,
+                'mobile' => $c->mobile,
+                'zone' => $c->zone_name,
+                'address' => $c->address,
+                'city' => $c->city ?? '',
+                'area' => $c->area ?? '',
+                'balance' => $custBal,
+                'type' => 'customer',
+            ];
+        }
+
+        // Remaining Standalone Vendors (not linked to any customer)
+        if (empty($searchZone)) {
             foreach ($vendors as $v) {
+                if (isset($handledVendorIds[(int) $v->id])) {
+                    continue;
+                }
+                $vendBal = (float) ($vendorBalances[$v->id] ?? 0);
+
+                // Show in RECEIVABLE only if vendor has a negative balance (advance paid to vendor)
+                if ($reportType === 'RECEIVABLE' && $vendBal >= -0.005) {
+                    continue;
+                }
                 if ($searchParty && stripos($v->name, $searchParty) === false) continue;
-                if ($searchMobile && stripos($v->phone, $searchMobile) === false) continue;
-                if ($searchAddress && stripos($v->address, $searchAddress) === false) continue;
-                if ($request->province && $request->province !== 'all' && (string)$v->province !== (string)$request->province) continue;
-                if ($request->city && $request->city !== 'all' && (string)$v->city !== (string)$request->city) continue;
-                if ($request->area && $request->area !== 'all' && (string)$v->area !== (string)$request->area) continue;
-                
-                $balance = (float) ($vendorBalances[$v->id] ?? 0);
+                if ($searchMobile && stripos((string) $v->phone, $searchMobile) === false) continue;
+                if ($searchAddress && stripos((string) $v->address, $searchAddress) === false) continue;
+                if ($request->province && $request->province !== 'all' && (string) $v->province !== (string) $request->province) continue;
+                if ($request->city && $request->city !== 'all' && (string) $v->city !== (string) $request->city) continue;
+                if ($request->area && $request->area !== 'all' && (string) $v->area !== (string) $request->area) continue;
+
                 $parties[] = [
                     'code' => sprintf("V%04d", $v->id),
                     'title' => $v->name,
@@ -4752,8 +5001,8 @@ class ReportingController extends Controller
                     'address' => $v->address,
                     'city' => $v->city ?? '',
                     'area' => $v->area ?? '',
-                    'balance' => -$balance,
-                    'type' => 'vendor'
+                    'balance' => -$vendBal,
+                    'type' => 'vendor',
                 ];
             }
         }
@@ -4784,6 +5033,7 @@ class ReportingController extends Controller
             $rows[] = [
                 'sr' => $sr++,
                 'code' => $p['code'],
+                'type' => $p['type'],
                 'title' => $p['title'],
                 'mobile' => $p['mobile'] ?? '-',
                 'zone' => $p['zone'] ?? '-',
@@ -4792,7 +5042,7 @@ class ReportingController extends Controller
                 'area' => $p['area'] ?? '',
                 'receivable' => $receivable,
                 'payable' => $payable,
-                'notes' => ''
+                'notes' => $p['type'] === 'both' ? 'Combined (Cust & Vend Net)' : ''
             ];
 
             $totalReceivable += $receivable;
@@ -5031,18 +5281,65 @@ class ReportingController extends Controller
         $balanceService = app(\App\Services\BalanceService::class);
         
         // Receivables (Customers) in Single Query
-        $totalReceivables = DB::table('journal_entries')
-            ->where('party_type', \App\Models\Customer::class)
-            ->selectRaw('COALESCE(SUM(debit) - SUM(credit), 0) as total')
-            ->value('total') ?? 0;
-
-        // Payables (Vendors) in Single Query
         $apId = $balanceService->getAccountsPayableId();
-        $totalPayables = DB::table('journal_entries')
+        $custBalances = DB::table('journal_entries')
+            ->where('party_type', \App\Models\Customer::class)
+            ->selectRaw('party_id, COALESCE(SUM(debit) - SUM(credit), 0) as balance')
+            ->groupBy('party_id')
+            ->pluck('balance', 'party_id');
+
+        $vendBalances = DB::table('journal_entries')
             ->where('party_type', \App\Models\Vendor::class)
             ->where('account_id', $apId)
-            ->selectRaw('COALESCE(SUM(credit) - SUM(debit), 0) as total')
-            ->value('total') ?? 0;
+            ->selectRaw('party_id, COALESCE(SUM(credit) - SUM(debit), 0) as balance')
+            ->groupBy('party_id')
+            ->pluck('balance', 'party_id');
+
+        $execCustomers = DB::table('customers')->select('id', 'linked_vendor_id')->get();
+        $execVendors = DB::table('vendors')->select('id', 'linked_customer_id')->get();
+        $linkedVendByCust = [];
+        foreach ($execVendors as $ev) {
+            if (!empty($ev->linked_customer_id)) {
+                $linkedVendByCust[(int) $ev->linked_customer_id] = (int) $ev->id;
+            }
+        }
+
+        $totalReceivables = 0;
+        $totalPayables = 0;
+        $handledVendorIds = [];
+
+        foreach ($execCustomers as $ec) {
+            $custBal = (float) ($custBalances[$ec->id] ?? 0);
+            $linkedVId = $ec->linked_vendor_id ? (int) $ec->linked_vendor_id : ($linkedVendByCust[(int) $ec->id] ?? null);
+            if ($linkedVId) {
+                $handledVendorIds[$linkedVId] = true;
+                $vendBal = (float) ($vendBalances[$linkedVId] ?? 0);
+                $net = $custBal - $vendBal;
+                if ($net > 0.005) {
+                    $totalReceivables += $net;
+                } elseif ($net < -0.005) {
+                    $totalPayables += abs($net);
+                }
+            } else {
+                if ($custBal > 0.005) {
+                    $totalReceivables += $custBal;
+                } elseif ($custBal < -0.005) {
+                    $totalPayables += abs($custBal);
+                }
+            }
+        }
+
+        foreach ($execVendors as $ev) {
+            if (isset($handledVendorIds[(int) $ev->id])) {
+                continue;
+            }
+            $vendBal = (float) ($vendBalances[$ev->id] ?? 0);
+            if ($vendBal > 0.005) {
+                $totalPayables += $vendBal;
+            } elseif ($vendBal < -0.005) {
+                $totalReceivables += abs($vendBal);
+            }
+        }
 
         // Top 10 Customers by Profit
         $custQuery = DB::table('customers');

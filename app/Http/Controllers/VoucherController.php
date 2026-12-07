@@ -1386,15 +1386,60 @@ class VoucherController extends Controller
         $annualBalance = 0.0;
         $schemeBalance = 0.0;
 
+        $isBoth = false;
+        $linkedBalance = null;
+        $linkedLabel = null;
+        $netBalance = null;
+        $netLabel = null;
+        $netDisplay = null;
+
         if (in_array($type, ['customer', 'walkin'])) {
             $balance = $balanceService->getCustomerBalance((int) $id);
             $label = $balance >= 0 ? 'Dr' : 'Cr';
+
+            $customer = \App\Models\Customer::find((int) $id);
+            $linkedVendorId = $customer ? $customer->linked_vendor_id : null;
+            if (! $linkedVendorId && $customer) {
+                $linkedVendor = \App\Models\Vendor::where('linked_customer_id', $customer->id)->first();
+                $linkedVendorId = $linkedVendor ? $linkedVendor->id : null;
+            }
+            if ($customer && (($customer->party_type ?? '') === 'both' || $linkedVendorId)) {
+                $isBoth = true;
+                if ($linkedVendorId) {
+                    $linkedBalance = (float) $balanceService->getVendorBalance((int) $linkedVendorId);
+                    $linkedLabel = $linkedBalance >= 0 ? 'Cr' : 'Dr';
+                    $net = $balance - $linkedBalance;
+                    $netBalance = round($net, 2);
+                    $netZero = abs($net) < 0.005;
+                    $netLabel = $netZero ? '' : ($net >= 0 ? 'Dr' : 'Cr');
+                    $netDisplay = $netZero ? 'Rs. 0' : 'Rs. '.number_format(abs($net), 2).' '.$netLabel;
+                }
+            }
         } elseif ($type === 'vendor') {
             $balance = $balanceService->getVendorBalance((int) $id);
             $label = $balance >= 0 ? 'Cr' : 'Dr';
             $backupBalance = (float) $balanceService->getVendorIncentiveBalance((int) $id, 'backup');
             $annualBalance = (float) $balanceService->getVendorIncentiveBalance((int) $id, 'annual');
             $schemeBalance = (float) $balanceService->getVendorIncentiveBalance((int) $id, 'scheme');
+
+            $vendor = \App\Models\Vendor::find((int) $id);
+            $linkedCustomerId = $vendor ? $vendor->linked_customer_id : null;
+            if (! $linkedCustomerId && $vendor) {
+                $linkedCustomer = \App\Models\Customer::where('linked_vendor_id', $vendor->id)->first();
+                $linkedCustomerId = $linkedCustomer ? $linkedCustomer->id : null;
+            }
+            if ($vendor && (($vendor->party_type ?? '') === 'both' || $linkedCustomerId)) {
+                $isBoth = true;
+                if ($linkedCustomerId) {
+                    $linkedBalance = (float) $balanceService->getCustomerBalance((int) $linkedCustomerId);
+                    $linkedLabel = $linkedBalance >= 0 ? 'Dr' : 'Cr';
+                    $net = $linkedBalance - $balance;
+                    $netBalance = round($net, 2);
+                    $netZero = abs($net) < 0.005;
+                    $netLabel = $netZero ? '' : ($net >= 0 ? 'Dr' : 'Cr');
+                    $netDisplay = $netZero ? 'Rs. 0' : 'Rs. '.number_format(abs($net), 2).' '.$netLabel;
+                }
+            }
         } else {
             // Cash / Bank / any control account
             $balance = $balanceService->getAccountBalance((int) $id);
@@ -1412,6 +1457,12 @@ class VoucherController extends Controller
             'display'        => $display,
             'type'           => $type,
             'id'             => (int) $id,
+            'is_both'        => $isBoth,
+            'linked_balance' => $linkedBalance !== null ? round($linkedBalance, 2) : null,
+            'linked_label'   => $linkedLabel,
+            'net_balance'    => $netBalance,
+            'net_label'      => $netLabel,
+            'net_display'    => $netDisplay,
             'backup_balance' => round($backupBalance, 2),
             'annual_balance' => round($annualBalance, 2),
             'scheme_balance' => round($schemeBalance, 2),
@@ -2363,8 +2414,20 @@ class VoucherController extends Controller
             $arId = $balanceService->getAccountsReceivableId();
             $apId = $balanceService->getAccountsPayableId();
 
-            // 1. Source Party Ledger (Deduct)
-            if ($request->source_party_type === 'customer') {
+            $isSrcCust = ($request->source_party_type === 'customer');
+            $isDstCust = ($request->destination_party_type === 'customer');
+            $isSameSide = ($isSrcCust === $isDstCust);
+
+            // Double-entry sides:
+            // Customer Source -> Cr AR; Vendor Source -> Dr AP
+            // Same-side Dest -> opposite of Source; Cross-side Dest (C<->V offset) -> both parties reduce (Dr AP / Cr AR)
+            $srcDebit  = $isSrcCust ? 0.0 : $amount;
+            $srcCredit = $isSrcCust ? $amount : 0.0;
+            $dstDebit  = $srcCredit;
+            $dstCredit = $srcDebit;
+
+            // 1. Source Party Ledger (Always decreases source balance)
+            if ($isSrcCust) {
                 $latestLedger = CustomerLedger::where('customer_id', $request->source_party_id)->latest()->first();
                 $prevBal = $latestLedger ? $latestLedger->closing_balance : (Customer::find($request->source_party_id)->opening_balance ?? 0);
                 CustomerLedger::create([
@@ -2387,8 +2450,9 @@ class VoucherController extends Controller
                 ]);
             }
 
-            // 2. Destination Party Ledger (Transfer To / Credit)
-            if ($request->destination_party_type === 'customer') {
+            // 2. Destination Party Ledger (Same-side increases destination; cross-side Customer<->Vendor offset reduces destination too)
+            $dstDelta = $isSameSide ? $amount : -$amount;
+            if ($isDstCust) {
                 $latestLedger = CustomerLedger::where('customer_id', $request->destination_party_id)->latest()->first();
                 $prevBal = $latestLedger ? $latestLedger->closing_balance : (Customer::find($request->destination_party_id)->opening_balance ?? 0);
                 CustomerLedger::create([
@@ -2396,7 +2460,7 @@ class VoucherController extends Controller
                     'admin_or_user_id' => auth()->id(),
                     'previous_balance' => $prevBal,
                     'opening_balance'  => 0,
-                    'closing_balance'  => $prevBal + $amount,
+                    'closing_balance'  => $prevBal + $dstDelta,
                     'description'      => "Party Transfer from {$sourceName} (Ref: {$tvid})" . ($remarks ? " - {$remarks}" : ""),
                 ]);
             } else {
@@ -2407,20 +2471,20 @@ class VoucherController extends Controller
                     'admin_or_user_id' => auth()->id(),
                     'previous_balance' => $prevBal,
                     'opening_balance'  => 0,
-                    'closing_balance'  => $prevBal + $amount,
+                    'closing_balance'  => $prevBal + $dstDelta,
                 ]);
             }
 
             // 3. Control Accounts & VoucherMaster
-            $srcAccountId = ($request->source_party_type === 'customer') ? $arId : $apId;
-            $dstAccountId = ($request->destination_party_type === 'customer') ? $arId : $apId;
+            $srcAccountId = $isSrcCust ? $arId : $apId;
+            $dstAccountId = $isDstCust ? $arId : $apId;
 
             $voucher = \App\Models\VoucherMaster::create([
                 'voucher_type' => 'journal',
                 'voucher_no'   => $tvid,
                 'date'         => $date,
                 'status'       => 'posted',
-                'party_type'   => ($request->source_party_type === 'customer') ? Customer::class : \App\Models\Vendor::class,
+                'party_type'   => $isSrcCust ? Customer::class : \App\Models\Vendor::class,
                 'party_id'     => $request->source_party_id,
                 'remarks'      => "Party Transfer: {$sourceName} -> {$destName}" . ($remarks ? " | {$remarks}" : ""),
                 'total_amount' => $amount,
@@ -2430,75 +2494,43 @@ class VoucherController extends Controller
             if ($srcAccountId && $dstAccountId) {
                 \App\Models\VoucherDetail::create([
                     'voucher_master_id' => $voucher->id,
-                    'account_id'        => $dstAccountId,
-                    'debit'             => $amount,
-                    'credit'            => 0,
-                    'narration'         => "Transfer to {$destName} from {$sourceName}",
+                    'account_id'        => $srcAccountId,
+                    'debit'             => $srcDebit,
+                    'credit'            => $srcCredit,
+                    'narration'         => "Party Transfer to {$destName} (Ref: {$tvid})" . ($remarks ? " - {$remarks}" : ""),
                 ]);
                 \App\Models\VoucherDetail::create([
                     'voucher_master_id' => $voucher->id,
-                    'account_id'        => $srcAccountId,
-                    'debit'             => 0,
-                    'credit'            => $amount,
-                    'narration'         => "Transfer from {$sourceName} to {$destName}",
+                    'account_id'        => $dstAccountId,
+                    'debit'             => $dstDebit,
+                    'credit'            => $dstCredit,
+                    'narration'         => "Party Transfer from {$sourceName} (Ref: {$tvid})" . ($remarks ? " - {$remarks}" : ""),
                 ]);
             }
 
-            // 4. Record Journal Entries for Ledgers & Real-time Balances
-            // Source Party Journal Entry:
-            if ($request->source_party_type === 'customer') {
-                if ($arId && $srcPartyModel) {
-                    $journalService->recordEntry(
-                        $voucher,
-                        $arId,
-                        0,
-                        $amount,
-                        "Party Transfer to {$destName} (Ref: {$tvid})" . ($remarks ? " - {$remarks}" : ""),
-                        $date,
-                        $srcPartyModel
-                    );
-                }
-            } else {
-                if ($apId && $srcPartyModel) {
-                    $journalService->recordEntry(
-                        $voucher,
-                        $apId,
-                        $amount,
-                        0,
-                        "Party Transfer to {$destName} (Ref: {$tvid})" . ($remarks ? " - {$remarks}" : ""),
-                        $date,
-                        $srcPartyModel
-                    );
-                }
+            // 4. Record Journal Entries for Ledgers & Real-time Balances (Strictly Balanced Dr == Cr)
+            if ($srcAccountId && $srcPartyModel) {
+                $journalService->recordEntry(
+                    $voucher,
+                    $srcAccountId,
+                    $srcDebit,
+                    $srcCredit,
+                    "Party Transfer to {$destName} (Ref: {$tvid})" . ($remarks ? " - {$remarks}" : ""),
+                    $date,
+                    $srcPartyModel
+                );
             }
 
-            // Destination Party Journal Entry:
-            if ($request->destination_party_type === 'customer') {
-                if ($arId && $dstPartyModel) {
-                    $journalService->recordEntry(
-                        $voucher,
-                        $arId,
-                        $amount,
-                        0,
-                        "Party Transfer from {$sourceName} (Ref: {$tvid})" . ($remarks ? " - {$remarks}" : ""),
-                        $date,
-                        $dstPartyModel
-                    );
-                }
-            } else {
-                if ($apId && $dstPartyModel) {
-                    $vendDebit = ($request->source_party_type === 'customer') ? $amount : 0;
-                    $vendCredit = ($request->source_party_type === 'customer') ? 0 : $amount;
-                    $journalService->recordEntry(
-                        $voucher,
-                        $apId,
-                        $vendDebit,
-                        $vendCredit,
-                        "Party Transfer from {$sourceName} (Ref: {$tvid})" . ($remarks ? " - {$remarks}" : ""),
-                        $date,
-                        $dstPartyModel
-                    );
-                }
+            if ($dstAccountId && $dstPartyModel) {
+                $journalService->recordEntry(
+                    $voucher,
+                    $dstAccountId,
+                    $dstDebit,
+                    $dstCredit,
+                    "Party Transfer from {$sourceName} (Ref: {$tvid})" . ($remarks ? " - {$remarks}" : ""),
+                    $date,
+                    $dstPartyModel
+                );
             }
 
             DB::commit();

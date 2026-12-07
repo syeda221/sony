@@ -90,19 +90,7 @@ class BalanceService
 
         if (! $hasObJournal) {
             try {
-                $journalService = app(JournalEntryService::class);
-                $arId = $this->getAccountsReceivableId();
-                $entryDate = $customer->created_at ? $customer->created_at->format('Y-m-d') : now()->format('Y-m-d');
-
-                $journalService->recordEntry(
-                    $customer,
-                    $arId,
-                    $opening,
-                    0,
-                    'Opening Balance',
-                    $entryDate,
-                    $customer
-                );
+                $this->syncCustomerOpeningBalanceJournal($customer, $opening);
 
                 \App\Models\CustomerLedger::firstOrCreate(
                     [
@@ -120,6 +108,89 @@ class BalanceService
             } catch (\Exception $e) {
                 \Log::error('ensureCustomerOpeningBalance error: ' . $e->getMessage());
             }
+        }
+    }
+
+    /**
+     * Create, update, or remove double-entry Opening Balance journal entries for a Customer
+     * (Dr Accounts Receivable / Cr Opening Balance Capital).
+     */
+    public function syncCustomerOpeningBalanceJournal(Customer $customer, float $newOpening): void
+    {
+        $journalService = app(JournalEntryService::class);
+        $arId = $this->getAccountsReceivableId();
+        $equityId = $this->getOpeningBalanceEquityId();
+        $entryDate = $customer->created_at ? $customer->created_at->format('Y-m-d') : now()->format('Y-m-d');
+
+        $obJournals = JournalEntry::where(function ($q) use ($customer) {
+            $q->where(function ($sq) use ($customer) {
+                $sq->where('source_type', Customer::class)->where('source_id', $customer->id);
+            })->orWhere(function ($sq) use ($customer) {
+                $sq->where('party_type', Customer::class)->where('party_id', $customer->id);
+            });
+        })
+        ->where(function ($q) {
+            $q->where('description', 'Opening Balance')
+              ->orWhere('description', 'LIKE', 'Opening Balance%');
+        })
+        ->get();
+
+        // Reverse and delete any existing opening entries for this customer so Dr & Cr always stay balanced
+        foreach ($obJournals as $je) {
+            $acc = Account::find($je->account_id);
+            if ($acc) {
+                $acc->current_balance = ($acc->current_balance ?? 0) - (float) $je->debit + (float) $je->credit;
+                $acc->save();
+            }
+            $je->delete();
+        }
+
+        if ($newOpening > 0) {
+            // Dr Accounts Receivable (with Customer party)
+            $journalService->recordEntry($customer, $arId, $newOpening, 0, 'Opening Balance', $entryDate, $customer);
+            // Cr Opening Balance Capital (Equity offset)
+            $journalService->recordEntry($customer, $equityId, 0, $newOpening, "Opening Balance Offset (Customer: {$customer->customer_name})", $entryDate);
+        }
+    }
+
+    /**
+     * Create, update, or remove double-entry Opening Balance journal entries for a Vendor
+     * (Dr Opening Balance Capital / Cr Accounts Payable).
+     */
+    public function syncVendorOpeningBalanceJournal(\App\Models\Vendor $vendor, float $newOpening): void
+    {
+        $journalService = app(JournalEntryService::class);
+        $apId = $this->getAccountsPayableId();
+        $equityId = $this->getOpeningBalanceEquityId();
+        $entryDate = $vendor->created_at ? $vendor->created_at->format('Y-m-d') : now()->format('Y-m-d');
+
+        $obJournals = JournalEntry::where(function ($q) use ($vendor) {
+            $q->where(function ($sq) use ($vendor) {
+                $sq->where('source_type', \App\Models\Vendor::class)->where('source_id', $vendor->id);
+            })->orWhere(function ($sq) use ($vendor) {
+                $sq->where('party_type', \App\Models\Vendor::class)->where('party_id', $vendor->id);
+            });
+        })
+        ->where(function ($q) {
+            $q->where('description', 'Opening Balance')
+              ->orWhere('description', 'LIKE', 'Opening Balance%');
+        })
+        ->get();
+
+        foreach ($obJournals as $je) {
+            $acc = Account::find($je->account_id);
+            if ($acc) {
+                $acc->current_balance = ($acc->current_balance ?? 0) - (float) $je->debit + (float) $je->credit;
+                $acc->save();
+            }
+            $je->delete();
+        }
+
+        if ($newOpening > 0) {
+            // Cr Accounts Payable (with Vendor party)
+            $journalService->recordEntry($vendor, $apId, 0, $newOpening, 'Opening Balance', $entryDate, $vendor);
+            // Dr Opening Balance Capital (Equity offset)
+            $journalService->recordEntry($vendor, $equityId, $newOpening, 0, "Opening Balance Offset (Vendor: {$vendor->name})", $entryDate);
         }
     }
 
@@ -255,19 +326,7 @@ class BalanceService
 
         if (! $hasObJournal) {
             try {
-                $journalService = app(JournalEntryService::class);
-                $apId = $this->getAccountsPayableId();
-                $entryDate = $vendor->created_at ? $vendor->created_at->format('Y-m-d') : now()->format('Y-m-d');
-
-                $journalService->recordEntry(
-                    $vendor,
-                    $apId,
-                    0,
-                    $opening,
-                    'Opening Balance',
-                    $entryDate,
-                    $vendor
-                );
+                $this->syncVendorOpeningBalanceJournal($vendor, $opening);
 
                 \App\Models\VendorLedger::firstOrCreate(
                     [
@@ -414,7 +473,8 @@ class BalanceService
                 'description'       => 'Purchase Invoice #' . $p->invoice_no . ($p->purchase_order_no ? ' (Vendor Inv#: ' . $p->purchase_order_no . ')' : ''),
                 'debit'             => 0,
                 'credit'            => $grossCredit,
-                'sort_date'         => $p->purchase_date,
+                'sort_date'         => $p->purchase_date ? \Carbon\Carbon::parse($p->purchase_date)->format('Y-m-d') : '1970-01-01',
+                'sort_rank'         => 1,
             ];
 
             if ($orderDisc > 0) {
@@ -427,7 +487,8 @@ class BalanceService
                     'description'       => 'Purchase Discount Received (Inv #' . $p->invoice_no . ')',
                     'debit'             => $orderDisc, // Dr = reduces what we owe
                     'credit'            => 0,
-                    'sort_date'         => $p->purchase_date,
+                    'sort_date'         => $p->purchase_date ? \Carbon\Carbon::parse($p->purchase_date)->format('Y-m-d') : '1970-01-01',
+                    'sort_rank'         => 2,
                 ];
             }
         }
@@ -447,7 +508,8 @@ class BalanceService
                 'description'       => 'Purchase Return #' . $r->return_invoice,
                 'debit'             => (float) $r->net_amount, // Dr = reduces what we owe
                 'credit'            => 0,
-                'sort_date'         => $r->return_date,
+                'sort_date'         => $r->return_date ? \Carbon\Carbon::parse($r->return_date)->format('Y-m-d') : '1970-01-01',
+                'sort_rank'         => 3,
             ]);
 
         // Payments in range: AP debit journal entries against this vendor (excluding duplicate purchase/return voucher entries)
@@ -477,32 +539,40 @@ class BalanceService
                     $refNo = $pv?->pvid;
                 }
 
+                $isOpening = stripos((string) $e->description, 'Opening Balance') === 0;
+
                 return [
                     'source_type'       => $e->source_type,
                     'source_id'         => $e->source_id,
+                    'je_id'             => $e->id,
                     'date'              => $e->entry_date,
-                    'invoice_no'        => $refNo,
+                    'invoice_no'        => $refNo ?: ($isOpening ? 'OPENING' : null),
                     'vendor_invoice_no' => null,
                     'description'       => $e->description,
                     'debit'             => (float) $e->debit,   // Dr = reduces what we owe
                     'credit'            => (float) $e->credit,  // Cr = increases what we owe (e.g. refunds/adjustments)
-                    'sort_date'         => $e->entry_date,
+                    'sort_date'         => $e->entry_date ? \Carbon\Carbon::parse($e->entry_date)->format('Y-m-d') : '1970-01-01',
+                    'sort_rank'         => $isOpening ? 0 : 4,
                 ];
             });
 
-        // Merge & sort
+        // Merge & sort chronologically (strict Y-m-d then sort_rank then source/je id)
         $all = collect([])
             ->merge($purchases)
             ->merge($returns)
             ->merge($payments)
-            ->sortBy('sort_date')
+            ->sortBy([
+                ['sort_date', 'asc'],
+                ['sort_rank', 'asc'],
+                ['source_id', 'asc'],
+            ])
             ->values();
 
         $runningBalance = $openingBalance;
         $transactions = $all->map(function ($row) use (&$runningBalance) {
             // Credit = payable increases | Debit = payable decreases
             $runningBalance += $row['credit'] - $row['debit'];
-            // Format date cleanly
+            // Preserve sort_date as Y-m-d for downstream combined ledgers while formatting display date
             $row['date'] = $row['date'] ? \Carbon\Carbon::parse($row['date'])->format('d M Y') : '-';
             return array_merge($row, ['balance' => $runningBalance]);
         });
@@ -528,16 +598,29 @@ class BalanceService
         $customer = $customerId ? \App\Models\Customer::find($customerId) : null;
         $vendor = $vendorId ? \App\Models\Vendor::find($vendorId) : null;
 
-        if (!$customer && $vendor && $vendor->linked_customer_id) {
-            $customer = \App\Models\Customer::find($vendor->linked_customer_id);
+        if (!$customer && $vendor) {
+            if ($vendor->linked_customer_id) {
+                $customer = \App\Models\Customer::find($vendor->linked_customer_id);
+            }
+            if (!$customer) {
+                $customer = \App\Models\Customer::where('linked_vendor_id', $vendor->id)->first();
+            }
             $customerId = $customer ? $customer->id : null;
         }
-        if (!$vendor && $customer && $customer->linked_vendor_id) {
-            $vendor = \App\Models\Vendor::find($customer->linked_vendor_id);
+        if (!$vendor && $customer) {
+            if ($customer->linked_vendor_id) {
+                $vendor = \App\Models\Vendor::find($customer->linked_vendor_id);
+            }
+            if (!$vendor) {
+                $vendor = \App\Models\Vendor::where('linked_customer_id', $customer->id)->first();
+            }
             $vendorId = $vendor ? $vendor->id : null;
         }
 
         // Opening Balance calculation before start date
+        if ($customer) {
+            $this->ensureCustomerOpeningBalance($customer);
+        }
         // Customer opening (Positive = Receivable / Dr)
         $custOpening = $customerId ? $this->getCustomerBalanceBeforeDate($customerId, $startDate) : 0;
         // Vendor opening (Positive in getVendorBalance = Payable / Cr, so subtract to net)
@@ -556,6 +639,8 @@ class BalanceService
                 ->get();
 
             foreach ($custEntries as $entry) {
+                $isoDate = $entry->entry_date ? \Carbon\Carbon::parse($entry->entry_date)->format('Y-m-d') : '1970-01-01';
+                $isOpening = stripos((string) $entry->description, 'Opening Balance') === 0;
                 $allRows->push([
                     'date'        => $entry->entry_date ? \Carbon\Carbon::parse($entry->entry_date)->format('d M Y') : '-',
                     'type'        => 'Customer',
@@ -563,7 +648,8 @@ class BalanceService
                     'description' => '[Sale/Cust] ' . $entry->description,
                     'debit'       => (float) $entry->debit,   // Dr = Sale (Receivable increases)
                     'credit'      => (float) $entry->credit,  // Cr = Receipt/Return (Receivable decreases)
-                    'sort_date'   => $entry->entry_date,
+                    'sort_date'   => $isoDate,
+                    'sort_rank'   => $isOpening ? 0 : 1,
                     'sort_id'     => $entry->id,
                 ]);
             }
@@ -576,22 +662,25 @@ class BalanceService
                 // In Vendor ledger:
                 // tx['credit'] = Purchase (Payable increases) -> In net combined view, this is Credit (Cr)
                 // tx['debit']  = Payment/Return (Payable decreases) -> In net combined view, this is Debit (Dr)
+                $isoDate = $tx['sort_date'] ?? ($tx['date'] && $tx['date'] !== '-' ? \Carbon\Carbon::parse($tx['date'])->format('Y-m-d') : '1970-01-01');
                 $allRows->push([
-                    'date'        => $tx['date'] ? \Carbon\Carbon::parse($tx['date'])->format('d M Y') : '-',
+                    'date'        => $tx['date'] ?: '-',
                     'type'        => 'Vendor',
                     'ref_no'      => $tx['invoice_no'] ?: ($tx['source_type'] ? (class_basename($tx['source_type']) . ' #' . $tx['source_id']) : '-'),
                     'description' => '[Purchase/Vend] ' . $tx['description'],
                     'debit'       => (float) $tx['debit'],  // Dr = Payment to vendor or Purch Return (We reduce what we owe)
                     'credit'      => (float) $tx['credit'], // Cr = Purchase (We owe them)
-                    'sort_date'   => $tx['date'],
-                    'sort_id'     => $tx['source_id'] ?? 0,
+                    'sort_date'   => $isoDate,
+                    'sort_rank'   => $tx['sort_rank'] ?? 1,
+                    'sort_id'     => $tx['je_id'] ?? $tx['source_id'] ?? 0,
                 ]);
             }
         }
 
-        // Sort all chronologically
+        // Sort all chronologically using strict Y-m-d dates
         $sorted = $allRows->sortBy([
             ['sort_date', 'asc'],
+            ['sort_rank', 'asc'],
             ['sort_id', 'asc']
         ])->values();
 
@@ -888,6 +977,45 @@ class BalanceService
                 'type' => 'Credit', // Liability is Cr nature
                 'head_id' => null, // Or look for Liability head
                 'opening_balance' => 0,
+                'status' => 1,
+                'is_active' => 1,
+            ]);
+        }
+
+        return $account->id;
+    }
+
+    /**
+     * Get Opening Balance Capital / Equity account ID (Equity - Credit nature)
+     * Used as balancing offset for Customer/Vendor opening balances so GL/Trial Balance stays balanced.
+     */
+    public function getOpeningBalanceEquityId(): int
+    {
+        $account = Account::where('account_code', 'CAP-0001')
+            ->orWhere('title', 'like', '%Opening Balance Capital%')
+            ->orWhere('title', 'like', "%Owner's Capital%")
+            ->first();
+
+        if (! $account) {
+            $equityHead = AccountHead::where('type', 'Equity')
+                ->orWhere('name', 'like', '%Equity%')
+                ->orWhere('name', 'like', '%Capital%')
+                ->first();
+
+            if (! $equityHead) {
+                $equityHead = AccountHead::create([
+                    'name' => 'Equity & Capital',
+                    'type' => 'Equity',
+                ]);
+            }
+
+            $account = Account::create([
+                'title' => "Opening Balance Capital",
+                'account_code' => 'CAP-0001',
+                'type' => 'Credit',
+                'head_id' => $equityHead?->id,
+                'opening_balance' => 0,
+                'current_balance' => 0,
                 'status' => 1,
                 'is_active' => 1,
             ]);

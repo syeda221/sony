@@ -3,6 +3,8 @@
 namespace App\Console\Commands;
 
 use App\Http\Controllers\PurchaseController;
+use App\Models\Customer;
+use App\Models\JournalEntry;
 use App\Models\Purchase;
 use App\Models\Vendor;
 use App\Models\VoucherMaster;
@@ -26,7 +28,7 @@ class ReconcileAccountingAndInventory extends Command
      *
      * @var string
      */
-    protected $description = 'Backfill missing purchase journal vouchers and reconcile double-encoded serials & serial/batch cost prices';
+    protected $description = 'Backfill missing purchase journal vouchers, balance party opening balance JEs, and reconcile serial/batch cost prices';
 
     /**
      * Execute the console command.
@@ -40,6 +42,8 @@ class ReconcileAccountingAndInventory extends Command
         $serialJsonFixed = 0;
         $serialCostFixed = 0;
         $batchCostFixed = 0;
+        $customerObsSynced = 0;
+        $vendorObsSynced = 0;
 
         $apId = $balanceService->getAccountsPayableId();
 
@@ -190,6 +194,63 @@ class ReconcileAccountingAndInventory extends Command
             }
         }
 
+        // 3. Reconcile single-sided or missing Customer & Vendor Opening Balance JEs (double-entry with Opening Balance Capital)
+        $customersForOb = Customer::where('opening_balance', '!=', 0)
+            ->orWhereIn('id', JournalEntry::where('source_type', Customer::class)->pluck('source_id'))
+            ->orderBy('id')
+            ->get();
+
+        foreach ($customersForOb as $customer) {
+            $stats = JournalEntry::where('source_type', Customer::class)
+                ->where('source_id', $customer->id)
+                ->selectRaw('COALESCE(SUM(debit), 0) as dr, COALESCE(SUM(credit), 0) as cr, COUNT(*) as cnt')
+                ->first();
+            $dr = (float) ($stats->dr ?? 0);
+            $cr = (float) ($stats->cr ?? 0);
+            $cnt = (int) ($stats->cnt ?? 0);
+            $expected = abs((float) ($customer->opening_balance ?? 0));
+
+            $needsSync = ($expected > 0.005 && ($cnt < 2 || abs($dr - $expected) > 0.01 || abs($cr - $expected) > 0.01))
+                || ($expected <= 0.005 && ($dr > 0.005 || $cr > 0.005))
+                || abs($dr - $cr) > 0.005;
+
+            if ($needsSync) {
+                $this->line("Customer Opening Balance JE #{$customer->id} ({$customer->customer_name}): OB={$customer->opening_balance}, JE Dr={$dr}, Cr={$cr}");
+                if (!$dryRun) {
+                    $balanceService->syncCustomerOpeningBalanceJournal($customer, (float) ($customer->opening_balance ?? 0));
+                }
+                $customerObsSynced++;
+            }
+        }
+
+        $vendorsForOb = Vendor::where('opening_balance', '!=', 0)
+            ->orWhereIn('id', JournalEntry::where('source_type', Vendor::class)->pluck('source_id'))
+            ->orderBy('id')
+            ->get();
+
+        foreach ($vendorsForOb as $vendor) {
+            $stats = JournalEntry::where('source_type', Vendor::class)
+                ->where('source_id', $vendor->id)
+                ->selectRaw('COALESCE(SUM(debit), 0) as dr, COALESCE(SUM(credit), 0) as cr, COUNT(*) as cnt')
+                ->first();
+            $dr = (float) ($stats->dr ?? 0);
+            $cr = (float) ($stats->cr ?? 0);
+            $cnt = (int) ($stats->cnt ?? 0);
+            $expected = abs((float) ($vendor->opening_balance ?? 0));
+
+            $needsSync = ($expected > 0.005 && ($cnt < 2 || abs($dr - $expected) > 0.01 || abs($cr - $expected) > 0.01))
+                || ($expected <= 0.005 && ($dr > 0.005 || $cr > 0.005))
+                || abs($dr - $cr) > 0.005;
+
+            if ($needsSync) {
+                $this->line("Vendor Opening Balance JE #{$vendor->id} ({$vendor->name}): OB={$vendor->opening_balance}, JE Dr={$dr}, Cr={$cr}");
+                if (!$dryRun) {
+                    $balanceService->syncVendorOpeningBalanceJournal($vendor, (float) ($vendor->opening_balance ?? 0));
+                }
+                $vendorObsSynced++;
+            }
+        }
+
         $this->table(
             ['Metric', 'Count'],
             [
@@ -197,6 +258,8 @@ class ReconcileAccountingAndInventory extends Command
                 ['Double-encoded purchase item serials fixed', $serialJsonFixed],
                 ['Serial cost_price rows corrected', $serialCostFixed],
                 ['Batch cost_price rows corrected', $batchCostFixed],
+                ['Customer opening balance JEs balanced', $customerObsSynced],
+                ['Vendor opening balance JEs balanced', $vendorObsSynced],
             ]
         );
 

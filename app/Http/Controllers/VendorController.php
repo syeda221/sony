@@ -215,12 +215,12 @@ class VendorController extends Controller
             if (!$customer) {
                 $customer = \App\Models\Customer::where('linked_vendor_id', $vendor->id)->first();
             }
-            // 3. Or lookup by exact customer_name
+            // 3. Or lookup by exact unlinked customer_name
             if (!$customer) {
-                $customer = \App\Models\Customer::where('customer_name', $vendor->name)->first();
+                $customer = \App\Models\Customer::whereNull('linked_vendor_id')
+                    ->where('customer_name', $vendor->name)
+                    ->first();
             }
-
-            $opening = !empty($vendor->opening_balance) ? (float) $vendor->opening_balance : 0.00;
 
             if ($customer) {
                 $customer->update([
@@ -237,6 +237,7 @@ class VendorController extends Controller
                     'status' => 'active',
                 ]);
             } else {
+                // Do NOT copy Vendor's payable opening_balance into Customer's receivable opening_balance!
                 $maxId = (int) \App\Models\Customer::max('id') + 1;
                 $newCustId = 'CUST-' . str_pad($maxId, 4, '0', STR_PAD_LEFT);
                 $customer = \App\Models\Customer::create([
@@ -253,8 +254,8 @@ class VendorController extends Controller
                     'party_type' => 'both',
                     'linked_vendor_id' => $vendor->id,
                     'status' => 'active',
-                    'opening_balance' => $opening,
-                    'previous_balance' => $opening,
+                    'opening_balance' => 0.00,
+                    'previous_balance' => 0.00,
                     'balance_range' => 0.00,
                 ]);
             }
@@ -300,73 +301,13 @@ class VendorController extends Controller
     /**
      * Synchronize opening balance in VendorLedger and JournalEntry.
      */
-    private function syncOpeningBalance(Vendor $vendor, float $newOpening)
+    public static function syncOpeningBalance(Vendor $vendor, float $newOpening)
     {
         try {
             $balanceService = app(\App\Services\BalanceService::class);
-            $journalService = app(\App\Services\JournalEntryService::class);
-            $apId = $balanceService->getAccountsPayableId();
-            $entryDate = $vendor->created_at ? $vendor->created_at->format('Y-m-d') : now()->format('Y-m-d');
 
-            // 1. Find existing Opening Balance Journal Entry for this vendor
-            $obJournal = JournalEntry::where(function ($q) use ($vendor) {
-                $q->where('source_type', Vendor::class)->where('source_id', $vendor->id);
-            })
-            ->where(function ($q) {
-                $q->where('description', 'Opening Balance')
-                  ->orWhere('description', 'LIKE', 'Opening Balance%');
-            })
-            ->first();
-
-            if (!$obJournal) {
-                $obJournal = JournalEntry::where('party_type', Vendor::class)
-                    ->where('party_id', $vendor->id)
-                    ->where(function ($q) {
-                        $q->where('description', 'Opening Balance')
-                          ->orWhere('description', 'LIKE', 'Opening Balance%');
-                    })
-                    ->first();
-            }
-
-            if ($newOpening > 0) {
-                if ($obJournal) {
-                    $diff = $newOpening - (float) $obJournal->credit;
-                    if ($diff != 0) {
-                        $account = \App\Models\Account::find($obJournal->account_id ?: $apId);
-                        if ($account) {
-                            $account->current_balance = ($account->current_balance ?? 0) + $diff;
-                            $account->save();
-                        }
-                        $obJournal->credit = $newOpening;
-                        $obJournal->debit = 0;
-                        $obJournal->account_id = $obJournal->account_id ?: $apId;
-                        $obJournal->party_type = Vendor::class;
-                        $obJournal->party_id = $vendor->id;
-                        $obJournal->source_type = Vendor::class;
-                        $obJournal->source_id = $vendor->id;
-                        $obJournal->save();
-                    }
-                } else {
-                    $journalService->recordEntry(
-                        $vendor,
-                        $apId,
-                        0, // Debit
-                        $newOpening, // Credit (Liability)
-                        "Opening Balance",
-                        $entryDate,
-                        $vendor
-                    );
-                }
-            } else {
-                if ($obJournal) {
-                    $account = \App\Models\Account::find($obJournal->account_id);
-                    if ($account) {
-                        $account->current_balance = ($account->current_balance ?? 0) - (float) $obJournal->credit + (float) $obJournal->debit;
-                        $account->save();
-                    }
-                    $obJournal->delete();
-                }
-            }
+            // 1. Sync balanced double-entry Opening Balance Journal Entries (Dr Opening Balance Capital / Cr AP)
+            $balanceService->syncVendorOpeningBalanceJournal($vendor, $newOpening);
 
             // 2. Sync VendorLedger
             $obLedger = VendorLedger::where('vendor_id', $vendor->id)

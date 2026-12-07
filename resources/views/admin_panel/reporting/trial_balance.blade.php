@@ -46,7 +46,7 @@
     }
     .tb-table-wrap {
         max-height: calc(100vh - 280px);
-        min-height: 360px;
+        min-height: 300px;
         overflow-y: auto;
         border: 1px solid #cbd5e1;
         border-radius: 8px;
@@ -75,6 +75,12 @@
         background-color: #f8fafc !important;
         font-weight: 800;
         border-top: 2px solid #94a3b8;
+    }
+    .clickable-row {
+        cursor: pointer;
+    }
+    .clickable-row:hover {
+        background-color: #eff6ff !important;
     }
     .print-only-header {
         display: none;
@@ -196,11 +202,17 @@
         </div>
     </div>
 
+    {{-- DIAGNOSTIC CALLOUT (WHEN OUT OF BALANCE OR UNPOSTED OPENING BALANCES EXIST) --}}
+    <div id="tbDiagAlert" class="alert alert-warning border-warning py-2 px-3 d-none mb-2" style="font-size: .8rem;">
+        <div class="fw-bold mb-1"><i class="fa-solid fa-triangle-exclamation me-1"></i>Trial Balance Diagnostic Breakdown</div>
+        <div id="tbDiagBody"></div>
+    </div>
+
     {{-- ERROR ALERT --}}
     <div id="tbErrorBox" class="alert alert-danger py-2 px-3 d-none mb-2" style="font-size: .82rem;"></div>
 
     {{-- TRIAL BALANCE TABLE --}}
-    <div class="card border-0 shadow-sm rounded-3 bg-white">
+    <div class="card border-0 shadow-sm rounded-3 bg-white mb-3">
         <div class="card-body p-0">
             <div class="tb-table-wrap">
                 <table class="table table-bordered table-hover align-middle mb-0 tb-table" id="trialBalanceTable">
@@ -235,6 +247,75 @@
         </div>
     </div>
 
+    {{-- AR / AP CONTROL VS SUB-LEDGER & BOTH PARTIES RECONCILIATION --}}
+    <div class="card border-0 shadow-sm rounded-3 bg-white">
+        <div class="card-header bg-white border-bottom py-2 px-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <span class="fw-bold text-dark" style="font-size: .85rem;">
+                <i class="fa-solid fa-people-arrows text-info me-2"></i>AR / AP Sub-Ledger &amp; "Both" Parties (Customer &amp; Vendor) Parity
+            </span>
+            <div class="d-flex gap-2 no-print">
+                <a href="{{ route('report.balance_sheet') }}" class="btn btn-outline-success btn-sm py-0 px-2" style="font-size: .74rem;">
+                    <i class="fa-solid fa-scale-balanced me-1"></i>Balance Sheet
+                </a>
+                <a href="{{ route('report.parties_balance') }}" class="btn btn-outline-primary btn-sm py-0 px-2" style="font-size: .74rem;">
+                    <i class="fa-solid fa-users me-1"></i>Parties Balance
+                </a>
+            </div>
+        </div>
+        <div class="card-body p-3">
+            <div class="row g-2 mb-3">
+                <div class="col-md-3 col-6">
+                    <div class="p-2 border rounded bg-light h-100">
+                        <div class="text-muted fw-bold text-uppercase" style="font-size: .65rem;">GL AR Control vs Sub-Ledger</div>
+                        <div class="fw-bold fs-6 text-dark" id="recGlAr">0.00</div>
+                        <div class="text-muted" style="font-size: .72rem;" id="recGlArMeta">Sub-ledger: 0.00 | Var: 0.00</div>
+                    </div>
+                </div>
+                <div class="col-md-3 col-6">
+                    <div class="p-2 border rounded bg-light h-100">
+                        <div class="text-muted fw-bold text-uppercase" style="font-size: .65rem;">GL AP Control vs Sub-Ledger</div>
+                        <div class="fw-bold fs-6 text-dark" id="recGlAp">0.00</div>
+                        <div class="text-muted" style="font-size: .72rem;" id="recGlApMeta">Sub-ledger: 0.00 | Var: 0.00</div>
+                    </div>
+                </div>
+                <div class="col-md-3 col-6">
+                    <div class="p-2 border rounded bg-light h-100">
+                        <div class="text-muted fw-bold text-uppercase" style="font-size: .65rem;">Net Receivable (Balance Sheet)</div>
+                        <div class="fw-bold fs-6 text-primary" id="recNetAr">0.00</div>
+                        <div class="text-muted" style="font-size: .72rem;">After Both-party offset &amp; vendor advances</div>
+                    </div>
+                </div>
+                <div class="col-md-3 col-6">
+                    <div class="p-2 border rounded bg-light h-100">
+                        <div class="text-muted fw-bold text-uppercase" style="font-size: .65rem;">Net Payable (Balance Sheet)</div>
+                        <div class="fw-bold fs-6 text-danger" id="recNetAp">0.00</div>
+                        <div class="text-muted" style="font-size: .72rem;">After Both-party offset &amp; customer advances</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="table-responsive">
+                <table class="table table-bordered table-hover align-middle mb-0 tb-table">
+                    <thead>
+                        <tr>
+                            <th style="width: 140px;">Party Codes</th>
+                            <th>"Both" Party Name</th>
+                            <th class="text-end" style="width: 165px;">Customer Side (Dr)</th>
+                            <th class="text-end" style="width: 165px;">Vendor Side (Cr)</th>
+                            <th class="text-end" style="width: 155px;">Net Balance</th>
+                            <th style="width: 160px;">Classification</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tbBothPartiesBody">
+                        <tr>
+                            <td colspan="6" class="text-center text-muted py-3">Loading Both-party offset breakdown...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
 </div>
 @endsection
 
@@ -256,6 +337,7 @@ $(document).ready(function () {
 
     function loadTrialBalance(fromDate, toDate) {
         $('#tbErrorBox').addClass('d-none').text('');
+        $('#tbDiagAlert').addClass('d-none');
         $('#trialBalanceBody').html('<tr><td colspan="4" class="text-center text-muted py-4"><i class="fas fa-spinner fa-spin me-1"></i> Loading Trial Balance...</td></tr>');
 
         $.get("{{ route('report.trial_balance.fetch') }}", {
@@ -294,6 +376,55 @@ $(document).ready(function () {
 
             $('#pillDifference').html(fmt(res.difference) + ' ' + diffBadge);
             $('#footDifference').html('<span class="' + (res.is_balanced ? 'text-success' : 'text-danger') + '">' + fmt(res.difference) + '</span> ' + diffBadge);
+
+            // Diagnostic breakdown + Party reconciliation
+            let pr = res.party_reconciliation || {};
+            let diagLines = [];
+            if (Math.abs(pr.posted_je_diff || 0) >= 0.01) {
+                diagLines.push('Posted Journal Entries Imbalance (Dr - Cr): <strong>Rs ' + fmt(pr.posted_je_diff) + '</strong>');
+            }
+            if (Math.abs(pr.unbalanced_account_opening_sum || 0) >= 0.01) {
+                diagLines.push('Unlinked Account Opening Columns: <strong>Rs ' + fmt(pr.unbalanced_account_opening_sum) + '</strong> (' + escapeHtml((pr.account_opening_details || []).join(', ')) + ')');
+            }
+            if (pr.unposted_customer_obs && pr.unposted_customer_obs.length > 0) {
+                diagLines.push('Customers missing double-entry Opening Balance JE: ' + escapeHtml(pr.unposted_customer_obs.join(', ')));
+            }
+            if (pr.unposted_vendor_obs && pr.unposted_vendor_obs.length > 0) {
+                diagLines.push('Vendors missing double-entry Opening Balance JE: ' + escapeHtml(pr.unposted_vendor_obs.join(', ')));
+            }
+            if (diagLines.length > 0) {
+                $('#tbDiagBody').html(diagLines.join('<br>'));
+                $('#tbDiagAlert').removeClass('d-none');
+            }
+
+            $('#recGlAr').text('Rs ' + fmt(pr.gl_ar_net));
+            $('#recGlArMeta').text('Sub-ledger Gross: Rs ' + fmt(pr.subledger_ar_gross) + ' | Var: Rs ' + fmt(pr.ar_variance));
+            $('#recGlAp').text('Rs ' + fmt(pr.gl_ap_net));
+            $('#recGlApMeta').text('Sub-ledger Gross: Rs ' + fmt(pr.subledger_ap_gross) + ' | Var: Rs ' + fmt(pr.ap_variance));
+            $('#recNetAr').text('Rs ' + fmt(pr.net_receivables_bs));
+            $('#recNetAp').text('Rs ' + fmt(pr.net_payables_bs));
+
+            let bpHtml = '';
+            if (pr.both_parties && pr.both_parties.length > 0) {
+                pr.both_parties.forEach(function (bp) {
+                    let badge = bp.net_side === 'Settled'
+                        ? '<span class="badge bg-secondary-subtle text-secondary">Settled</span>'
+                        : (bp.net_side.includes('Receivable')
+                            ? '<span class="badge bg-primary-subtle text-primary border border-primary-subtle">' + escapeHtml(bp.net_side) + '</span>'
+                            : '<span class="badge bg-danger-subtle text-danger border border-danger-subtle">' + escapeHtml(bp.net_side) + '</span>');
+                    bpHtml += '<tr class="clickable-row" data-url="' + escapeHtml(bp.ledger_url) + '">' +
+                        '<td><span class="badge bg-info-subtle text-info border border-info-subtle">' + escapeHtml(bp.code) + '</span></td>' +
+                        '<td class="fw-semibold text-dark">' + escapeHtml(bp.name) + '</td>' +
+                        '<td class="text-end text-primary fw-semibold">Rs ' + fmt(bp.customer_balance) + '</td>' +
+                        '<td class="text-end text-danger fw-semibold">Rs ' + fmt(bp.vendor_balance) + '</td>' +
+                        '<td class="text-end fw-bold">Rs ' + fmt(bp.net_balance) + '</td>' +
+                        '<td>' + badge + '</td>' +
+                        '</tr>';
+                });
+            } else {
+                bpHtml = '<tr><td colspan="6" class="text-center text-muted py-3">No Both (Customer &amp; Vendor) linked parties found.</td></tr>';
+            }
+            $('#tbBothPartiesBody').html(bpHtml);
         })
         .fail(function (xhr) {
             let msg = (xhr.responseJSON && xhr.responseJSON.error) ? xhr.responseJSON.error : 'Failed to load Trial Balance report.';
@@ -301,6 +432,11 @@ $(document).ready(function () {
             $('#trialBalanceBody').html('<tr><td colspan="4" class="text-center text-danger py-4">' + escapeHtml(msg) + '</td></tr>');
         });
     }
+
+    $(document).on('click', '.clickable-row', function () {
+        let url = $(this).data('url');
+        if (url) window.open(url, '_blank');
+    });
 
     $('.btnGenerateReport').on('click', function () {
         let fromDate = $('#tbFromDate').val();

@@ -465,10 +465,13 @@
 
                 if (res.rows && res.rows.length > 0) {
                     res.rows.forEach(function(row) {
-                        let isVendor = row.code && row.code.startsWith('V');
-                        let typeBadge = isVendor 
-                            ? `<span class="badge bg-danger-subtle text-danger border border-danger-subtle" style="font-size:10px;">Vendor</span>`
-                            : `<span class="badge bg-primary-subtle text-primary border border-primary-subtle" style="font-size:10px;">Customer</span>`;
+                        let isBoth = row.type === 'both';
+                        let isVendor = row.type === 'vendor' || (!row.type && row.code && row.code.startsWith('V'));
+                        let typeBadge = isBoth
+                            ? `<span class="badge bg-info-subtle text-info border border-info-subtle" style="font-size:10px;">Both (Cust &amp; Vend)</span>`
+                            : (isVendor
+                                ? `<span class="badge bg-danger-subtle text-danger border border-danger-subtle" style="font-size:10px;">Vendor</span>`
+                                : `<span class="badge bg-primary-subtle text-primary border border-primary-subtle" style="font-size:10px;">Customer</span>`);
 
                         rowsHtml += `
                             <tr>

@@ -1109,7 +1109,7 @@
                         <li class="nav-item">
                             @canany(['item.stock.report.view', 'purchase.report.view', 'sale.report.view',
                                 'customer.ledger.view', 'vendor.ledger.view', 'inventory.onhand.view', 'profit.loss.report.view',
-                                'recovery.report.view', 'payable.report.view', 'parties.balance.report.view', 'aging.report.view', 'balance.sheet.report.view', 'executive.report.view'])
+                                'recovery.report.view', 'payable.report.view', 'parties.balance.report.view', 'aging.report.view', 'balance.sheet.report.view', 'trial.balance.report.view', 'executive.report.view'])
                                 <a href="#" class="nav-link">
                                     <i class="menu_icon fas fa-clipboard-list"></i>
                                     <span class="menu-title">Reports</span>
@@ -1187,8 +1187,8 @@
                                                     Balance Sheet</a></li>
                                         @endcan
 
-                                        @canany(['balance.sheet.report.view', 'profit.loss.report.view'])
-                                            <li><a href="{{ route('report.trial_balance') }}"><i class="fa-solid fa-file-invoice-dollar"></i>
+                                        @canany(['trial.balance.report.view', 'balance.sheet.report.view', 'profit.loss.report.view'])
+                                            <li><a href="{{ route('report.trial_balance') }}"><i class="fa-solid fa-table-columns"></i>
                                                     Trial Balance</a></li>
                                         @endcanany
                                     </ul>
