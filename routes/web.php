@@ -39,6 +39,8 @@ use App\Http\Controllers\WarehouseController;
 use App\Http\Controllers\WarehouseStockController;
 use App\Http\Controllers\ZoneController;
 use App\Http\Controllers\ProvinceController;
+use App\Http\Controllers\CityController;
+use App\Http\Controllers\AreaController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -339,6 +341,20 @@ Route::middleware('auth')->group(function () {
     Route::get('provinces/edit/{id}', [ProvinceController::class, 'edit'])->name('province.edit');
     Route::delete('provinces/{id}', [ProvinceController::class, 'destroy'])->name('province.destroy');
     Route::get('provinces/delete/{id}', [ProvinceController::class, 'destroy'])->name('province.delete');
+
+    // City
+    Route::get('cities', [CityController::class, 'index'])->name('cities.index');
+    Route::post('cities/store', [CityController::class, 'store'])->name('cities.store');
+    Route::get('cities/edit/{id}', [CityController::class, 'edit'])->name('cities.edit');
+    Route::delete('cities/{id}', [CityController::class, 'destroy'])->name('cities.destroy');
+    Route::get('cities/delete/{id}', [CityController::class, 'destroy'])->name('cities.delete');
+
+    // Area
+    Route::get('areas', [AreaController::class, 'index'])->name('areas.index');
+    Route::post('areas/store', [AreaController::class, 'store'])->name('areas.store');
+    Route::get('areas/edit/{id}', [AreaController::class, 'edit'])->name('areas.edit');
+    Route::delete('areas/{id}', [AreaController::class, 'destroy'])->name('areas.destroy');
+    Route::get('areas/delete/{id}', [AreaController::class, 'destroy'])->name('areas.delete');
 
     // Sales Officer
     Route::get('sales-officers', [SalesOfficerController::class, 'index'])->middleware('permission:sales.officers.view')->name('sales.officer.index');

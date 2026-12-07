@@ -252,6 +252,14 @@
                                                                             class="menu_icon ti-alert"></i><span>province</span></a>
                                                                 </li>
                                                                 <li class="nav-item"><a class="nav-link"
+                                                                        href="{{ route('cities.index') }}"><i
+                                                                            class="menu_icon ti-alert"></i><span>city</span></a>
+                                                                </li>
+                                                                <li class="nav-item"><a class="nav-link"
+                                                                        href="{{ route('areas.index') }}"><i
+                                                                            class="menu_icon ti-alert"></i><span>area</span></a>
+                                                                </li>
+                                                                <li class="nav-item"><a class="nav-link"
                                                                         href="{{ url('sales-officers') }}"><i
                                                                             class="menu_icon ti-alert"></i><span>Sales
                                                                             Officer</span></a></li>

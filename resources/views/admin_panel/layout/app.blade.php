@@ -916,6 +916,8 @@
                                             <li><a href="{{ url('zone') }}"><i class="fas fa-map-marker-alt"></i> Zones</a></li>
                                         @endcan
                                         <li><a href="{{ route('province.index') }}"><i class="fas fa-map"></i> Provinces</a></li>
+                                        <li><a href="{{ route('cities.index') }}"><i class="fas fa-city"></i> Cities</a></li>
+                                        <li><a href="{{ route('areas.index') }}"><i class="fas fa-map-pin"></i> Areas</a></li>
                                         @can('sales.officers.view')
                                             <li><a href="{{ url('sales-officers') }}"><i class="fas fa-user-tie"></i> Sales Officers</a></li>
                                         @endcan

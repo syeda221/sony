@@ -5,8 +5,21 @@
             <div class="container">
                 <div class="row">
                     <div class="col-lg-12">
-                        <div class="d-flex justify-content-between align-items-center mb-3">
-                            <h3 class="font-weight-bold">Province Management</h3>
+                        <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+                            <div>
+                                <h3 class="font-weight-bold mb-2">Province Management</h3>
+                                <div class="btn-group btn-group-sm" role="group" aria-label="Location Navigation">
+                                    <a href="{{ route('province.index') }}" class="btn btn-primary">
+                                        <i class="fas fa-map mr-1"></i> Provinces
+                                    </a>
+                                    <a href="{{ route('cities.index') }}" class="btn btn-outline-primary">
+                                        <i class="fas fa-city mr-1"></i> Cities
+                                    </a>
+                                    <a href="{{ route('areas.index') }}" class="btn btn-outline-primary">
+                                        <i class="fas fa-map-pin mr-1"></i> Areas
+                                    </a>
+                                </div>
+                            </div>
                             <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#createModal"
                                 id="reset">
                                 <i class="fas fa-plus mr-1"></i> Add Province
