@@ -2912,8 +2912,8 @@ class ReportingController extends Controller
         $totalGrossSales = $totalNetRevenue + $totalDiscountsAllowed;
         $totalCogs = array_sum(array_column($productStats, 'cogs'));
 
-        // 6. Vendor Incentives & Rebates Income (Backup & Annual Claims received from vendors via Cash/Bank)
-        // Note: Scheme discount is excluded as it is already adjusted against purchase bills / product pricing
+        // 6. Vendor Incentives & Rebates Income (Backup & Annual Claims received or adjusted against vendor bills)
+        // Note: Scheme discount is excluded as it is already tracked as an asset (Scheme Discount Receivable)
         $backupIncome = 0;
         $annualIncome = 0;
         $totalIncentiveIncome = 0;
@@ -2923,7 +2923,7 @@ class ReportingController extends Controller
             $endDateOnly = substr($end, 0, 10);
 
             $incBase = DB::table('vendor_incentive_ledgers')
-                ->where('entry_type', 'received')
+                ->whereIn('entry_type', ['received', 'adjusted'])
                 ->whereBetween('date', [$startDateOnly, $endDateOnly]);
 
             $backupIncome = (float) (clone $incBase)->where('type', 'backup')->sum('credit');

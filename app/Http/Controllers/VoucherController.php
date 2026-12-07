@@ -847,8 +847,11 @@ class VoucherController extends Controller
                         }
 
                         // Determine gross amount to debit (Gross Bill cleared):
-                        // If user entered gross in row ($amt >= $claimOffsetForThisRow and $amt > 0):
-                        if ($amt >= $claimOffsetForThisRow && $amt > 0) {
+                        // If unified_create sent explicit gross_bill_amount, use it directly
+                        if ($claimOffsetForThisRow > 0 && $request->filled('gross_bill_amount')) {
+                            $grossSettled = (float) $request->gross_bill_amount;
+                        } elseif ($amt >= $claimOffsetForThisRow && $amt > 0) {
+                            // If user entered gross in row ($amt >= $claimOffsetForThisRow and $amt > 0)
                             $grossSettled = $amt;
                         } elseif ($amt > 0 && $netCashPaid > 0) {
                             // User entered net cash in row
@@ -1012,7 +1015,9 @@ class VoucherController extends Controller
                         $ledger = VendorLedger::where('vendor_id', $partyId)->latest()->first();
                         $bal = $ledger ? $ledger->closing_balance : 0;
 
-                        if ($rowAmount >= $claimOffset && $rowAmount > 0) {
+                        if ($claimOffset > 0 && $request->filled('gross_bill_amount')) {
+                            $totalBillCleared = (float) $request->gross_bill_amount;
+                        } elseif ($rowAmount >= $claimOffset && $rowAmount > 0) {
                             $totalBillCleared = $rowAmount;
                         } elseif ($rowAmount > 0 && $totalAmount > 0) {
                             $totalBillCleared = $rowAmount + $claimOffset;

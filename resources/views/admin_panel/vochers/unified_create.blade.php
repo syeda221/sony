@@ -780,7 +780,7 @@ body {
                     </div>
                     <div class="col-md-3">
                         <label class="pw-label">NET CASH/BANK TO PAY (PKR)</label>
-                        <input type="number" step="any" min="0.01" name="amount[]" id="po_amount" class="form-control pw-input fw-bold fs-5 text-danger text-end" placeholder="0.00" readonly style="background: #fef2f2;">
+                        <input type="number" step="any" min="0" name="amount[]" id="po_amount" class="form-control pw-input fw-bold fs-5 text-danger text-end" placeholder="0.00" readonly style="background: #fef2f2;">
                         <input type="hidden" name="total_amount" id="po_total_amount" value="">
                         <input type="hidden" name="narration_id[]" value="">
                         <input type="hidden" name="narration_text[]" value="Payment Made">
