@@ -805,6 +805,29 @@ class PurchaseController extends Controller
         }
     }
 
+    public function checkDuplicateSerials(Request $request)
+    {
+        $productId = $request->input('product_id');
+        $serials = $request->input('serials', []);
+        if (!is_array($serials)) {
+            $serials = [$serials];
+        }
+
+        $clean = array_values(array_unique(array_filter(array_map(fn ($s) => trim((string) $s), $serials), fn ($s) => $s !== '')));
+
+        if (empty($productId) || empty($clean)) {
+            return response()->json(['duplicates' => []]);
+        }
+
+        $duplicates = \App\Models\ProductSerial::where('product_id', $productId)
+            ->whereIn('serial_number', $clean)
+            ->pluck('serial_number')
+            ->values()
+            ->toArray();
+
+        return response()->json(['duplicates' => $duplicates]);
+    }
+
     public function store(Request $request, $gatepassId = null)
     {
         // (A) Gatepass fetch if provided
@@ -864,6 +887,59 @@ class PurchaseController extends Controller
                 return response()->json(['success' => false, 'active' => false, 'errors' => $e->errors(), 'message' => 'Validation Error'], 422);
             }
             throw $e;
+        }
+
+        // Duplicate Serial Check per Product (same product cannot have duplicate serials)
+        $productIdsInput = $request->product_id ?? [];
+        $serialsInput    = $request->serials ?? [];
+        $seenPerProduct  = [];
+
+        foreach ($productIdsInput as $idx => $pid) {
+            if (empty($pid)) {
+                continue;
+            }
+            $rawSer = $serialsInput[$idx] ?? null;
+            if (empty($rawSer)) {
+                continue;
+            }
+            $parsedSer = is_array($rawSer) ? $rawSer : json_decode($rawSer, true);
+            if (!is_array($parsedSer) || empty($parsedSer)) {
+                continue;
+            }
+
+            $cleanSer = [];
+            foreach ($parsedSer as $sVal) {
+                $sTrim = trim((string) $sVal);
+                if ($sTrim === '') {
+                    continue;
+                }
+                if (isset($seenPerProduct[$pid][$sTrim])) {
+                    $pName = \App\Models\Product::where('id', $pid)->value('item_name') ?? "Product #{$pid}";
+                    $msg = "Duplicate serial number '{$sTrim}' entered multiple times for {$pName}.";
+                    if ($request->ajax()) {
+                        return response()->json(['success' => false, 'message' => $msg], 422);
+                    }
+                    return back()->withInput()->with('error', $msg);
+                }
+                $seenPerProduct[$pid][$sTrim] = true;
+                $cleanSer[] = $sTrim;
+            }
+
+            if (!empty($cleanSer)) {
+                $existing = \App\Models\ProductSerial::where('product_id', $pid)
+                    ->whereIn('serial_number', $cleanSer)
+                    ->pluck('serial_number')
+                    ->toArray();
+
+                if (!empty($existing)) {
+                    $pName = \App\Models\Product::where('id', $pid)->value('item_name') ?? "Product #{$pid}";
+                    $msg = "Serial number(s) already exist for {$pName}: " . implode(', ', $existing) . ". Duplicate serial purchase is not allowed.";
+                    if ($request->ajax()) {
+                        return response()->json(['success' => false, 'message' => $msg], 422);
+                    }
+                    return back()->withInput()->with('error', $msg);
+                }
+            }
         }
 
         // Wrap in transaction... to allow returning $purchase outside
