@@ -2927,6 +2927,7 @@ class ReportingController extends Controller
             $endDateOnly = substr($end, 0, 10);
 
             $incBase = DB::table('vendor_incentive_ledgers')
+                ->whereNull('deleted_at')
                 ->whereIn('entry_type', ['received', 'adjusted'])
                 ->whereBetween('date', [$startDateOnly, $endDateOnly]);
 
@@ -4458,28 +4459,74 @@ class ReportingController extends Controller
         ];
     }
 
+    private function postedJournalEntriesQuery()
+    {
+        return DB::table('journal_entries as je')
+            ->leftJoin('voucher_masters as vm', function ($join) {
+                $join->on('vm.id', '=', 'je.source_id')
+                     ->where('je.source_type', '=', \App\Models\VoucherMaster::class);
+            })
+            ->leftJoin('sales as s', function ($join) {
+                $join->on('s.id', '=', 'je.source_id')
+                     ->where('je.source_type', '=', \App\Models\Sale::class);
+            })
+            ->leftJoin('purchases as p', function ($join) {
+                $join->on('p.id', '=', 'je.source_id')
+                     ->where('je.source_type', '=', \App\Models\Purchase::class);
+            })
+            ->where(function ($q) {
+                $q->where('je.source_type', '!=', \App\Models\VoucherMaster::class)
+                  ->orWhereNull('je.source_type')
+                  ->orWhere('vm.status', '=', \App\Models\VoucherMaster::STATUS_POSTED);
+            })
+            ->where(function ($q) {
+                $q->where('je.source_type', '!=', \App\Models\Sale::class)
+                  ->orWhereNull('je.source_type')
+                  ->orWhere(function ($sq) {
+                      $sq->whereNotNull('s.id')
+                         ->whereNotIn('s.sale_status', ['draft', 'cancelled', 'quotation']);
+                  });
+            })
+            ->where(function ($q) {
+                $q->where('je.source_type', '!=', \App\Models\Purchase::class)
+                  ->orWhereNull('je.source_type')
+                  ->orWhere(function ($pq) {
+                      $pq->whereNotNull('p.id')
+                         ->whereNull('p.deleted_at');
+                  });
+            });
+    }
+
     public function fetch_balance_sheet(Request $request)
     {
         $date = $request->date ?: date('Y-m-d');
         $dateOnly = substr($date, 0, 10);
-        $dateEnd = $dateOnly . ' 23:59:59';
 
         $balanceService = app(\App\Services\BalanceService::class);
 
-        // 1. Current Assets: Cash & Bank / Liquid Accounts
-        // Include ONLY active Cash & Bank / Liquid Asset accounts.
-        // Strictly exclude Expense accounts, Revenue accounts, Equity/Capital accounts, Liabilities, and System Control accounts.
+        // Pre-aggregate posted journal entries up to selected date per account
+        $postedSums = $this->postedJournalEntriesQuery()
+            ->whereDate('je.entry_date', '<=', $dateOnly)
+            ->groupBy('je.account_id')
+            ->select(
+                'je.account_id',
+                DB::raw('COALESCE(SUM(je.debit), 0) as total_debit'),
+                DB::raw('COALESCE(SUM(je.credit), 0) as total_credit')
+            )
+            ->get()
+            ->keyBy('account_id');
+
+        // 1. Current Assets: Cash & Bank / Liquid Accounts & Fixed Assets
+        // Strictly exclude Expense, Revenue, Equity/Capital/Investment, Liabilities, and System Control accounts.
         $assetAccounts = DB::table('accounts')
             ->leftJoin('account_heads', 'account_heads.id', '=', 'accounts.head_id')
             ->where('accounts.status', 1)
-            // Exclude control, income, discount, and freight accounts
             ->whereNotIn('accounts.account_code', ['AP', 'AR', 'PURCHASE', 'SALES', 'CAP-0001', 'DISC_REC', 'FREIGHT'])
             ->whereNotIn('accounts.title', ['Accounts Receivable', 'Accounts Payable', 'Sales Revenue', 'Purchase Expense', "Owner's Capital", 'Purchase Discount Received', 'Freight In Expense'])
             ->where(function ($q) {
                 $q->whereNull('accounts.type')
                   ->orWhere('accounts.type', '!=', 'Credit');
             })
-            // Exclude Expense, Capital, Revenue, Discount, Freight codes
             ->where(function ($q) {
                 $q->whereNull('accounts.account_code')
                   ->orWhere(function ($sub) {
@@ -4491,7 +4538,6 @@ class ReportingController extends Controller
                           ->whereRaw("LOWER(accounts.account_code) NOT LIKE 'freight%'");
                   });
             })
-            // Exclude heads that are Expense, Revenue, Income, Capital, Equity, Liability
             ->where(function ($q) {
                 $q->whereNull('account_heads.name')
                   ->orWhere(function ($sub) {
@@ -4506,13 +4552,13 @@ class ReportingController extends Controller
             })
             ->where(function ($q) {
                 $q->whereNull('account_heads.type')
-                  ->orWhereNotIn('account_heads.type', ['Expense', 'Revenue', 'Income', 'Equity', 'Liability']);
+                  ->orWhereNotIn('account_heads.type', ['Expense', 'Revenue', 'Income', 'Equity', 'Capital', 'Liability']);
             })
-            // Exclude accounts with Expense, Capital, Owner, Revenue, Payable, Discount, Freight in title
             ->where(function ($q) {
                 $q->whereRaw("LOWER(accounts.title) NOT LIKE '%expense%'")
                   ->whereRaw("LOWER(accounts.title) NOT LIKE '%capital%'")
                   ->whereRaw("LOWER(accounts.title) NOT LIKE '%owner%'")
+                  ->whereRaw("LOWER(accounts.title) NOT LIKE '%invest%'")
                   ->whereRaw("LOWER(accounts.title) NOT LIKE '%revenue%'")
                   ->whereRaw("LOWER(accounts.title) NOT LIKE '%payable%'")
                   ->whereRaw("LOWER(accounts.title) NOT LIKE '%discount%'")
@@ -4528,33 +4574,10 @@ class ReportingController extends Controller
         $fixedAssetsTotal = 0;
 
         foreach ($assetAccounts as $acc) {
-            // Include all journal entries up to the end of the selected day
-            $balance = DB::table('journal_entries')
-                ->where('account_id', $acc->id)
-                ->where(function ($q) use ($dateOnly, $dateEnd) {
-                    $q->whereDate('entry_date', '<=', $dateOnly)
-                      ->orWhere('entry_date', '<=', $dateEnd)
-                      ->orWhere('created_at', '<=', $dateEnd);
-                })
-                ->selectRaw('COALESCE(SUM(debit) - SUM(credit), 0) as total')
-                ->value('total') ?? 0;
-
-            $computed_balance = (float)$acc->opening_balance + (float)$balance;
-
-            // If selected date is today (or future) and account has live current_balance, sync with it
-            $isTodayOrFuture = $dateOnly >= date('Y-m-d');
-            if ($isTodayOrFuture && isset($acc->current_balance)) {
-                // Live current balance from AccountsHeadController@showLedger
-                $liveDebits = (float) DB::table('journal_entries')->where('account_id', $acc->id)->sum('debit');
-                $liveCredits = (float) DB::table('journal_entries')->where('account_id', $acc->id)->sum('credit');
-                if ($liveDebits == 0 && $liveCredits == 0) {
-                    $computed_balance = (float) $acc->current_balance;
-                } else {
-                    $computed_balance = (float)($acc->opening_balance ?? 0) + $liveDebits - $liveCredits;
-                }
-            } elseif ($balance == 0 && (float)$acc->current_balance != 0) {
-                $computed_balance = (float)$acc->current_balance;
-            }
+            $jeRow = $postedSums->get($acc->id);
+            $jeDr = $jeRow ? (float) $jeRow->total_debit : 0.0;
+            $jeCr = $jeRow ? (float) $jeRow->total_credit : 0.0;
+            $computed_balance = (float) ($acc->opening_balance ?? 0) + ($jeDr - $jeCr);
 
             $accountRow = [
                 'id'           => $acc->id,
@@ -4661,7 +4684,33 @@ class ReportingController extends Controller
         // Sales Officer Commission Payable (Excluded from Current Liabilities as requested)
         $totalSalesOfficerCommissionPayable = 0;
 
-        $currentLiabilitiesTotal = round($totalPayables, 2);
+        // Other Liability accounts from Chart of Accounts (excluding AP control account already in $totalPayables)
+        $otherLiabilityAccounts = DB::table('accounts')
+            ->leftJoin('account_heads', 'account_heads.id', '=', 'accounts.head_id')
+            ->where('accounts.status', 1)
+            ->where(function ($q) {
+                $q->whereNull('accounts.account_code')
+                  ->orWhere('accounts.account_code', '!=', 'AP');
+            })
+            ->where('accounts.title', '!=', 'Accounts Payable')
+            ->where(function ($q) {
+                $q->whereIn('account_heads.type', ['Liability'])
+                  ->orWhereRaw("LOWER(account_heads.name) LIKE '%liability%'")
+                  ->orWhereRaw("LOWER(account_heads.name) LIKE '%payable%'")
+                  ->orWhereRaw("LOWER(accounts.title) LIKE '%payable%'");
+            })
+            ->select('accounts.*')
+            ->get();
+
+        $otherLiabilitiesTotal = 0.0;
+        foreach ($otherLiabilityAccounts as $liabAcc) {
+            $jeRow = $postedSums->get($liabAcc->id);
+            $jeDr = $jeRow ? (float) $jeRow->total_debit : 0.0;
+            $jeCr = $jeRow ? (float) $jeRow->total_credit : 0.0;
+            $otherLiabilitiesTotal += (float) ($liabAcc->opening_balance ?? 0) + ($jeCr - $jeDr);
+        }
+
+        $currentLiabilitiesTotal = round($totalPayables + $otherLiabilitiesTotal, 2);
 
         // Stock in Trade / Inventory on Hand (Exact valuation synchronized with Item Stock Report)
         $stockReq = new Request([
@@ -4678,6 +4727,7 @@ class ReportingController extends Controller
 
         // Scheme Discount Receivable (Claims from vendor for scheme discount not yet collected/adjusted)
         $schemeDiscountReceivable = (float) DB::table('vendor_incentive_ledgers')
+            ->whereNull('deleted_at')
             ->where('type', 'scheme')
             ->whereDate('date', '<=', $dateOnly)
             ->selectRaw('COALESCE(SUM(debit) - SUM(credit), 0) as balance')
@@ -4688,39 +4738,34 @@ class ReportingController extends Controller
         $fixedAssetsTotal = round($fixedAssetsTotal, 2);
         $totalAssets = round($currentAssetsTotal + $fixedAssetsTotal, 2);
 
-        // 3. Owner's Equity — Accounting correct:
-        //    Retained Earnings = Net Profit from P&L (Sales - COGS - Expenses) since inception
-        //    Capital = Owner's Capital account balance
-        //    Total Equity = Capital + Retained Earnings
+        // 3. Owner's Equity — General Ledger accurate:
+        //    Capital = Credit-normal Capital / Equity / Investment accounts
+        //    Retained Earnings = GL Net Profit (Revenue - Expenses/Purchases + Closing Inventory)
 
-        // Calculate Net Profit from P&L (inception to selected date)
-        $plRequest = new Request([
-            'start_date' => '2000-01-01 00:00:00',
-            'end_date'   => $dateOnly . ' 23:59:59',
-        ]);
-        $plResponse = $this->fetchProfitLoss($plRequest);
-        $plData = $plResponse->getData(true);
-        $retainedEarnings = round((float) ($plData['net_profit'] ?? 0), 2);
-
-        // Capital Account balance (accounts with 'capital' or 'owner' in title)
-        $capitalAccountBalance = 0;
+        // Capital / Equity / Investment Account balance (Credit-normal: opening + credits - debits)
+        $capitalAccountBalance = 0.0;
         $capitalAccounts = DB::table('accounts')
-            ->where('status', 1)
+            ->leftJoin('account_heads', 'account_heads.id', '=', 'accounts.head_id')
+            ->where('accounts.status', 1)
             ->where(function ($q) {
-                $q->whereRaw("LOWER(title) LIKE '%capital%'")
-                  ->orWhereRaw("LOWER(title) LIKE '%owner%'")
-                  ->orWhereRaw("LOWER(account_code) LIKE '%cap%'");
+                $q->whereIn('account_heads.type', ['Equity', 'Capital'])
+                  ->orWhereRaw("LOWER(account_heads.name) LIKE '%capital%'")
+                  ->orWhereRaw("LOWER(account_heads.name) LIKE '%equity%'")
+                  ->orWhereRaw("LOWER(accounts.title) LIKE '%capital%'")
+                  ->orWhereRaw("LOWER(accounts.title) LIKE '%owner%'")
+                  ->orWhereRaw("LOWER(accounts.title) LIKE '%invest%'")
+                  ->orWhereRaw("LOWER(accounts.account_code) LIKE '%cap%'");
             })
+            ->select('accounts.*')
+            ->orderBy('accounts.id', 'asc')
             ->get();
 
         $capitalBreakdown = [];
         foreach ($capitalAccounts as $capAcc) {
-            $capBal = DB::table('journal_entries')
-                ->where('account_id', $capAcc->id)
-                ->whereDate('entry_date', '<=', $dateOnly)
-                ->selectRaw('COALESCE(SUM(debit) - SUM(credit), 0) as total')
-                ->value('total') ?? 0;
-            $capComputed = (float)$capAcc->opening_balance + (float)$capBal;
+            $jeRow = $postedSums->get($capAcc->id);
+            $jeDr = $jeRow ? (float) $jeRow->total_debit : 0.0;
+            $jeCr = $jeRow ? (float) $jeRow->total_credit : 0.0;
+            $capComputed = (float) ($capAcc->opening_balance ?? 0) + ($jeCr - $jeDr);
             $capitalAccountBalance += $capComputed;
             $capitalBreakdown[] = [
                 'name'    => $capAcc->title,
@@ -4729,11 +4774,62 @@ class ReportingController extends Controller
         }
         $capitalAccountBalance = round($capitalAccountBalance, 2);
 
+        // Retained Earnings from General Ledger (Revenue/Income - Expense/Purchase + Closing Inventory)
+        $allGlAccounts = \App\Models\Account::with('head')->get();
+        $totalGlRevenue = 0.0;
+        $totalGlExpense = 0.0;
+
+        foreach ($allGlAccounts as $glAcc) {
+            $headName = strtolower(trim((string) ($glAcc->head->name ?? '')));
+            $headType = strtolower(trim((string) ($glAcc->head->type ?? '')));
+            $accCode  = strtoupper((string) ($glAcc->account_code ?? ''));
+            $accTitle = strtolower(trim((string) ($glAcc->title ?? '')));
+
+            $isRevenue = (
+                in_array($accCode, ['SALES', 'DISC_REC'])
+                || str_starts_with(strtolower($accCode), 'rev')
+                || str_starts_with(strtolower($accCode), 'inc')
+                || in_array($headType, ['revenue', 'income'])
+                || str_contains($headName, 'revenue')
+                || str_contains($headName, 'income')
+                || str_contains($accTitle, 'revenue')
+                || str_contains($accTitle, 'discount received')
+            );
+
+            $isExpense = (
+                in_array($accCode, ['PURCHASE', 'FREIGHT'])
+                || str_starts_with(strtolower($accCode), 'exp')
+                || str_starts_with(strtolower($accCode), 'freight')
+                || $headType === 'expense'
+                || str_contains($headName, 'expense')
+                || str_contains($accTitle, 'expense')
+                || str_contains($accTitle, 'freight')
+            );
+
+            if (!$isRevenue && !$isExpense) {
+                continue;
+            }
+
+            $jeRow = $postedSums->get($glAcc->id);
+            $jeDr = $jeRow ? (float) $jeRow->total_debit : 0.0;
+            $jeCr = $jeRow ? (float) $jeRow->total_credit : 0.0;
+            $ob = (float) ($glAcc->opening_balance ?? 0);
+
+            if ($isRevenue) {
+                $totalGlRevenue += $ob + ($jeCr - $jeDr);
+            } else {
+                $totalGlExpense += $ob + ($jeDr - $jeCr);
+            }
+        }
+
+        $retainedEarnings = round($totalGlRevenue - $totalGlExpense + $totalInventory + $schemeDiscountReceivable, 2);
+
         $equityTotal         = round($capitalAccountBalance + $retainedEarnings, 2);
         $totalLiabilitiesAndEquity = round($currentLiabilitiesTotal + $equityTotal, 2);
 
         // Pending uncollected vendor claims (Backup, Annual, Scheme) as of date
         $pendingVendorClaims = (float) DB::table('vendor_incentive_ledgers')
+            ->whereNull('deleted_at')
             ->whereDate('date', '<=', $dateOnly)
             ->selectRaw('COALESCE(SUM(debit) - SUM(credit), 0) as balance')
             ->value('balance') ?? 0;

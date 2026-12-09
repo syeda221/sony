@@ -83,6 +83,16 @@
             border-color: #dee2e6;
         }
 
+        .serial-selector-box .return-serial-cb {
+            position: static !important;
+            margin: 0 !important;
+            float: none !important;
+            flex-shrink: 0;
+            width: 14px;
+            height: 14px;
+            cursor: pointer;
+        }
+
         /* Table Styles */
         .erp-table-container {
             border: 1px solid var(--erp-border);
@@ -358,12 +368,31 @@
                                             value="{{ $item['size_mode'] ?? 'by_pieces' }}">
                                         <input type="hidden" name="pieces_per_m2[]" class="pieces-per-m2"
                                             value="{{ $item['pieces_per_m2'] ?? 0 }}">
+                                        <input type="hidden" name="return_serials[]" class="return-serials-hidden"
+                                            value="[]">
 
                                         <td>
                                             <input type="text" class="form-control fw-bold"
                                                 value="{{ $item['item_name'] }}" readonly>
                                             <small class="text-muted d-block ms-2"
                                                 style="font-size: 0.75rem;">{{ $item['brand'] ?? '' }}</small>
+                                            @if (!empty($item['is_serial']) && !empty($item['available_serials']))
+                                                <div class="mt-2 p-2 bg-light rounded border serial-selector-box" style="max-height: 110px; overflow-y: auto;">
+                                                    <div class="small fw-semibold text-secondary mb-1" style="font-size: 0.7rem;">
+                                                        <i class="fas fa-barcode me-1"></i> Select Serial(s) to Return:
+                                                    </div>
+                                                    <div class="d-flex flex-wrap gap-1">
+                                                        @foreach ($item['available_serials'] as $sr)
+                                                            <label class="bg-white text-dark border rounded d-inline-flex align-items-center gap-2 px-2 py-1 mb-0" style="cursor: pointer; font-weight: 500; font-size: 0.78rem; line-height: 1.2;">
+                                                                <input type="checkbox"
+                                                                    class="return-serial-cb"
+                                                                    value="{{ $sr }}">
+                                                                <span class="font-monospace text-dark" style="white-space: nowrap;">{{ $sr }}</span>
+                                                            </label>
+                                                        @endforeach
+                                                    </div>
+                                                </div>
+                                            @endif
                                         </td>
 
                                         {{-- Size --}}
@@ -830,8 +859,70 @@
                 }
 
                 if ($row.length) {
+                    if ($(this).hasClass('quantity')) {
+                        syncSerialCheckboxesToQty($row);
+                    }
                     recalcRow($row);
                 }
+                recalcSummary();
+            });
+
+            function syncHiddenReturnSerials($row) {
+                const selected = [];
+                $row.find('.return-serial-cb:checked').each(function() {
+                    selected.push($(this).val());
+                });
+                $row.find('.return-serials-hidden').val(JSON.stringify(selected));
+            }
+
+            function syncSerialCheckboxesToQty($row) {
+                const $cbs = $row.find('.return-serial-cb');
+                if (!$cbs.length) return;
+                const targetQty = Math.max(0, Math.round(num($row.find('.quantity').val())));
+                let checkedCount = $cbs.filter(':checked').length;
+
+                if (checkedCount < targetQty) {
+                    $cbs.not(':checked').each(function() {
+                        if (checkedCount < targetQty) {
+                            $(this).prop('checked', true);
+                            checkedCount++;
+                        }
+                    });
+                } else if (checkedCount > targetQty) {
+                    $($cbs.filter(':checked').get().reverse()).each(function() {
+                        if (checkedCount > targetQty) {
+                            $(this).prop('checked', false);
+                            checkedCount--;
+                        }
+                    });
+                }
+                syncHiddenReturnSerials($row);
+            }
+
+            // Sync serial checkbox toggles -> qty
+            $(document).on('change', '.return-serial-cb', function() {
+                const $row = $(this).closest('tr');
+                const maxReturnable = num($row.find('.quantity').attr('data-max'));
+                let checkedCount = $row.find('.return-serial-cb:checked').length;
+
+                if (checkedCount > maxReturnable) {
+                    $(this).prop('checked', false);
+                    checkedCount = maxReturnable;
+                    Swal.fire({
+                        icon: 'warning',
+                        title: 'Max Returnable Exceeded',
+                        text: 'You can return at most ' + maxReturnable + ' serial(s) for this item.'
+                    });
+                }
+
+                $row.find('.quantity').val(checkedCount);
+                const ppb = num($row.find('.pieces-per-box').val()) || 1;
+                if ($row.find('.quantity-box').length) {
+                    $row.find('.quantity-box').val(ppb > 1 ? (Math.floor(checkedCount / ppb) + '.' + (checkedCount % ppb)) : checkedCount);
+                }
+
+                syncHiddenReturnSerials($row);
+                recalcRow($row);
                 recalcSummary();
             });
 

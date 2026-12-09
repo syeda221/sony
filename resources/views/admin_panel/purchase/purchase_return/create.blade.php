@@ -83,6 +83,16 @@
             border-color: #dee2e6;
         }
 
+        .serial-selector-box .return-serial-cb {
+            position: static !important;
+            margin: 0 !important;
+            float: none !important;
+            flex-shrink: 0;
+            width: 14px;
+            height: 14px;
+            cursor: pointer;
+        }
+
         /* Table Styles */
         .erp-table-container {
             border: 1px solid var(--erp-border);
@@ -359,14 +369,14 @@
                                                     </div>
                                                     <div class="d-flex flex-wrap gap-1">
                                                         @foreach ($item['available_serials'] as $sr)
-                                                            <label class="badge bg-white text-dark border d-inline-flex align-items-center gap-1 px-2 py-1" style="cursor: pointer; font-weight: 500; font-size: 0.72rem;">
+                                                            <label class="bg-white text-dark border rounded d-inline-flex align-items-center gap-2 px-2 py-1 mb-0" style="cursor: pointer; font-weight: 500; font-size: 0.78rem; line-height: 1.2;">
                                                                 <input type="checkbox"
-                                                                    class="form-check-input m-0 return-serial-cb"
+                                                                    class="return-serial-cb"
                                                                     name="return_serials[{{ $index }}][]"
                                                                     value="{{ $sr['serial_number'] }}"
                                                                     data-rebate="{{ $sr['rebate_amount'] ?? 0 }}"
                                                                     data-cost="{{ $sr['cost_price'] ?? 0 }}">
-                                                                <span class="font-monospace">{{ $sr['serial_number'] }}</span>
+                                                                <span class="font-monospace text-dark" style="white-space: nowrap;">{{ $sr['serial_number'] }}</span>
                                                                 @if (!empty($sr['has_rebate']))
                                                                     <span class="text-success" title="Rebate applied">(Net Rs. {{ number_format($sr['cost_price'], 0) }})</span>
                                                                 @endif

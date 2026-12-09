@@ -159,6 +159,30 @@ class SaleReturnController extends Controller
                 ? $item->price_per_piece 
                 : ($item->price ?? $item->per_price ?? 0);
             $item->discount = $item->discount_amount ?? $item->discount ?? $item->per_discount ?? 0;
+
+            // Serial tracking: load sold serial numbers still returnable for this sale item
+            $item->is_serial = false;
+            $item->available_serials = [];
+            if (!empty($item->serials)) {
+                $soldSerials = is_string($item->serials) ? json_decode($item->serials, true) : (array) $item->serials;
+                if (is_array($soldSerials) && count($soldSerials) > 0) {
+                    $soldSerials = array_values(array_filter(array_map(fn ($s) => trim((string) $s), $soldSerials), fn ($s) => $s !== ''));
+                    if (!empty($soldSerials)) {
+                        $stillSold = \App\Models\ProductSerial::where('product_id', $item->product_id)
+                            ->whereIn('serial_number', $soldSerials)
+                            ->where('status', 'sold')
+                            ->pluck('serial_number')
+                            ->toArray();
+
+                        if (empty($stillSold) && $item->max_returnable > 0) {
+                            $stillSold = array_slice($soldSerials, 0, (int) $item->max_returnable);
+                        }
+
+                        $item->is_serial = !empty($stillSold);
+                        $item->available_serials = $stillSold;
+                    }
+                }
+            }
         });
         
         return view('admin_panel.sale.sale_return.create', compact(
@@ -365,13 +389,39 @@ class SaleReturnController extends Controller
                 if ($origItem && !empty($origItem->serials)) {
                     $serialsArr = is_string($origItem->serials) ? json_decode($origItem->serials, true) : (array) $origItem->serials;
                     if (is_array($serialsArr) && count($serialsArr) > 0) {
-                        $restoredSerials = array_slice($serialsArr, 0, (int) $stockQty);
-                        \App\Models\ProductSerial::where('product_id', $productId)
-                            ->whereIn('serial_number', $restoredSerials)
-                            ->update([
-                                'status' => 'available',
-                                'warehouse_id' => $validated['warehouse_id'],
-                            ]);
+                        $selectedRaw = $request->return_serials[$idx] ?? null;
+                        $selectedSerials = [];
+                        if (!empty($selectedRaw)) {
+                            $decodedSel = is_string($selectedRaw) ? json_decode($selectedRaw, true) : (array) $selectedRaw;
+                            if (is_array($decodedSel)) {
+                                $selectedSerials = array_values(array_unique(array_filter(array_map(fn ($s) => trim((string) $s), $decodedSel), fn ($s) => $s !== '')));
+                            }
+                        }
+
+                        if (!empty($selectedSerials)) {
+                            // Only allow serials that actually belong to this sale item
+                            $allowedSet = array_flip(array_map(fn ($s) => trim((string) $s), $serialsArr));
+                            $validSelected = array_values(array_filter($selectedSerials, fn ($s) => isset($allowedSet[$s])));
+                            $restoredSerials = array_slice($validSelected, 0, (int) $stockQty);
+                        } else {
+                            // Fallback: take still-sold serials from this sale item
+                            $stillSold = \App\Models\ProductSerial::where('product_id', $productId)
+                                ->whereIn('serial_number', $serialsArr)
+                                ->where('status', 'sold')
+                                ->pluck('serial_number')
+                                ->toArray();
+                            $pool = !empty($stillSold) ? $stillSold : $serialsArr;
+                            $restoredSerials = array_slice($pool, 0, (int) $stockQty);
+                        }
+
+                        if (!empty($restoredSerials)) {
+                            \App\Models\ProductSerial::where('product_id', $productId)
+                                ->whereIn('serial_number', $restoredSerials)
+                                ->update([
+                                    'status' => 'available',
+                                    'warehouse_id' => $validated['warehouse_id'],
+                                ]);
+                        }
                     }
                 }
 

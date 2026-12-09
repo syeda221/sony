@@ -2256,20 +2256,92 @@
                 $('#purchaseSerialCount').text(currentPurchaseSerials.length);
             }
 
+            function getActiveSerialProductId() {
+                const rowIndex = parseInt($('#activeSerialRowIndex').val(), 10);
+                const $row = $('#purchaseTableBody tr').eq(rowIndex);
+                return $row.length ? $row.find('select[name="product_id[]"]').val() : null;
+            }
+
+            function getOtherRowsSerialsForProduct(productId, activeRowIndex) {
+                const used = [];
+                if (!productId) return used;
+                $('#purchaseTableBody tr').each(function(idx) {
+                    if (idx === activeRowIndex) return;
+                    const rowPid = $(this).find('select[name="product_id[]"]').val();
+                    if (String(rowPid) === String(productId)) {
+                        try {
+                            const raw = $(this).find('.serials-hidden').val();
+                            const arr = raw ? (Array.isArray(raw) ? raw : JSON.parse(raw)) : [];
+                            if (Array.isArray(arr)) {
+                                arr.forEach(s => {
+                                    const trimmed = String(s).trim();
+                                    if (trimmed && !used.includes(trimmed)) used.push(trimmed);
+                                });
+                            }
+                        } catch (e) {}
+                    }
+                });
+                return used;
+            }
+
+            function checkDuplicateSerialsInDb(productId, serials, callback) {
+                if (!productId || !serials || serials.length === 0) {
+                    callback([]);
+                    return;
+                }
+                $.ajax({
+                    url: "{{ route('purchase.check_duplicate_serials') }}",
+                    method: "POST",
+                    data: {
+                        _token: "{{ csrf_token() }}",
+                        product_id: productId,
+                        serials: serials
+                    },
+                    success: function(res) {
+                        callback(Array.isArray(res.duplicates) ? res.duplicates : []);
+                    },
+                    error: function() {
+                        callback([]);
+                    }
+                });
+            }
+
             // Single Serial Add / Scan (on Enter or Button click)
             function addSingleSerialFromInput() {
                 const sNum = $('#inputSingleSerial').val().trim();
                 if (!sNum) return;
 
                 if (currentPurchaseSerials.includes(sNum)) {
-                    Swal.fire('Duplicate', 'This IMEI / Serial number is already added.', 'warning');
+                    Swal.fire('Duplicate Serial!', 'This IMEI / Serial number is already added in this list.', 'error');
                     $('#inputSingleSerial').val('').focus();
                     return;
                 }
 
-                currentPurchaseSerials.push(sNum);
-                renderEnteredSerialsList();
-                $('#inputSingleSerial').val('').focus();
+                const rowIndex = parseInt($('#activeSerialRowIndex').val(), 10);
+                const productId = getActiveSerialProductId();
+                const otherRowSerials = getOtherRowsSerialsForProduct(productId, rowIndex);
+                if (otherRowSerials.includes(sNum)) {
+                    Swal.fire('Duplicate Serial!', 'Serial "' + sNum + '" is already added in another row for this product.', 'error');
+                    $('#inputSingleSerial').val('').focus();
+                    return;
+                }
+
+                checkDuplicateSerialsInDb(productId, [sNum], function(duplicates) {
+                    if (duplicates.length > 0) {
+                        Swal.fire({
+                            icon: 'error',
+                            title: 'Duplicate Serial Number!',
+                            text: 'Serial "' + sNum + '" is already purchased for this product. Duplicate serial purchase is not allowed.'
+                        });
+                        $('#inputSingleSerial').val('').focus();
+                        return;
+                    }
+                    if (!currentPurchaseSerials.includes(sNum)) {
+                        currentPurchaseSerials.push(sNum);
+                        renderEnteredSerialsList();
+                    }
+                    $('#inputSingleSerial').val('').focus();
+                });
             }
 
             $(document).on('keydown keypress', '#inputSingleSerial', function(e) {
@@ -2290,16 +2362,43 @@
                 if (!text || !text.trim()) return;
 
                 // Split by newline or comma
-                const items = text.split(/[\n,]+/).map(s => s.trim()).filter(s => s.length > 0);
+                const rawItems = text.split(/[\n,]+/).map(s => s.trim()).filter(s => s.length > 0);
+                const uniqueItems = [...new Set(rawItems)];
+                const rowIndex = parseInt($('#activeSerialRowIndex').val(), 10);
+                const productId = getActiveSerialProductId();
+                const otherRowSerials = getOtherRowsSerialsForProduct(productId, rowIndex);
 
-                items.forEach(sNum => {
-                    if (!currentPurchaseSerials.includes(sNum)) {
-                        currentPurchaseSerials.push(sNum);
+                const localDupes = [];
+                const candidates = [];
+                uniqueItems.forEach(sNum => {
+                    if (currentPurchaseSerials.includes(sNum) || otherRowSerials.includes(sNum)) {
+                        localDupes.push(sNum);
+                    } else {
+                        candidates.push(sNum);
                     }
                 });
 
-                renderEnteredSerialsList();
-                $('#inputBulkSerials').val('');
+                checkDuplicateSerialsInDb(productId, candidates, function(dbDupes) {
+                    const allDupes = [...new Set([...localDupes, ...dbDupes])];
+                    const validItems = candidates.filter(s => !dbDupes.includes(s));
+
+                    validItems.forEach(sNum => {
+                        if (!currentPurchaseSerials.includes(sNum)) {
+                            currentPurchaseSerials.push(sNum);
+                        }
+                    });
+
+                    renderEnteredSerialsList();
+                    $('#inputBulkSerials').val('');
+
+                    if (allDupes.length > 0) {
+                        Swal.fire({
+                            icon: 'error',
+                            title: 'Duplicate Serial(s) Skipped!',
+                            text: 'These serial number(s) already exist for this product and were not added: ' + allDupes.join(', ')
+                        });
+                    }
+                });
             });
 
             // Remove Single Serial Badge
@@ -2319,47 +2418,70 @@
 
             // Apply Selected Serials Button
             $(document).on('click', '#btnApplySelectedSerials', function() {
-                // Auto-commit single serial input if user typed but didn't press enter or plus button
-                const singleVal = ($('#inputSingleSerial').val() || '').trim();
-                if (singleVal && !currentPurchaseSerials.includes(singleVal)) {
-                    currentPurchaseSerials.push(singleVal);
-                    $('#inputSingleSerial').val('');
-                }
+                const rowIndex = parseInt($('#activeSerialRowIndex').val(), 10);
+                const $row = $('#purchaseTableBody tr').eq(rowIndex);
+                const productId = getActiveSerialProductId();
+                const otherRowSerials = getOtherRowsSerialsForProduct(productId, rowIndex);
 
-                // Auto-commit bulk serial input if user pasted but didn't click bulk apply
+                const pendingItems = [];
+                const singleVal = ($('#inputSingleSerial').val() || '').trim();
+                if (singleVal) pendingItems.push(singleVal);
+
                 const bulkVal = ($('#inputBulkSerials').val() || '').trim();
                 if (bulkVal) {
-                    const items = bulkVal.split(/[\n,]+/).map(s => s.trim()).filter(s => s.length > 0);
-                    items.forEach(sNum => {
+                    bulkVal.split(/[\n,]+/).map(s => s.trim()).filter(s => s.length > 0).forEach(s => pendingItems.push(s));
+                }
+
+                const allToCheck = [...new Set([...currentPurchaseSerials, ...pendingItems])];
+                const crossRowDupes = allToCheck.filter(s => otherRowSerials.includes(s));
+                if (crossRowDupes.length > 0) {
+                    Swal.fire({
+                        icon: 'error',
+                        title: 'Duplicate Serial Number!',
+                        text: 'Already added in another row for this product: ' + crossRowDupes.join(', ')
+                    });
+                    return;
+                }
+
+                checkDuplicateSerialsInDb(productId, allToCheck, function(dbDupes) {
+                    if (dbDupes.length > 0) {
+                        Swal.fire({
+                            icon: 'error',
+                            title: 'Duplicate Serial Number!',
+                            text: 'Serial number(s) already exist for this product: ' + dbDupes.join(', ') + '. Please remove them before applying.'
+                        });
+                        return;
+                    }
+
+                    pendingItems.forEach(sNum => {
                         if (!currentPurchaseSerials.includes(sNum)) {
                             currentPurchaseSerials.push(sNum);
                         }
                     });
+                    $('#inputSingleSerial').val('');
                     $('#inputBulkSerials').val('');
-                }
+                    renderEnteredSerialsList();
 
-                const rowIndex = parseInt($('#activeSerialRowIndex').val(), 10);
-                const $row = $('#purchaseTableBody tr').eq(rowIndex);
+                    if ($row.length) {
+                        $row.find('.serials-hidden').val(JSON.stringify(currentPurchaseSerials));
+                        $row.find('.tracking-type-hidden').val('serial');
 
-                if ($row.length) {
-                    $row.find('.serials-hidden').val(JSON.stringify(currentPurchaseSerials));
-                    $row.find('.tracking-type-hidden').val('serial');
+                        // Auto update qty in row based on entered IMEIs count
+                        if (currentPurchaseSerials.length > 0) {
+                            $row.find('.main-qty-input').val(currentPurchaseSerials.length);
+                            recalcRow($row);
+                            recalcAll();
 
-                    // Auto update qty in row based on entered IMEIs count
-                    if (currentPurchaseSerials.length > 0) {
-                        $row.find('.main-qty-input').val(currentPurchaseSerials.length);
-                        recalcRow($row);
-                        recalcAll();
+                            let badgeHtml = `<span class="badge bg-secondary text-light tracking-badge" style="cursor:pointer; font-size:0.72rem;" title="${currentPurchaseSerials.join(', ')}"><i class="fas fa-barcode me-1"></i>${currentPurchaseSerials.length} IMEI(s)</span>`;
+                            $row.find('.row-tracking-badges').html(badgeHtml);
+                        } else {
+                            $row.find('.row-tracking-badges').html('<span class="badge bg-light text-muted border tracking-badge" style="cursor:pointer; font-size:0.68rem;" title="Click to add IMEIs"><i class="fas fa-barcode me-1"></i>Add Serial</span>');
+                        }
 
-                        let badgeHtml = `<span class="badge bg-secondary text-light tracking-badge" style="cursor:pointer; font-size:0.72rem;" title="${currentPurchaseSerials.join(', ')}"><i class="fas fa-barcode me-1"></i>${currentPurchaseSerials.length} IMEI(s)</span>`;
-                        $row.find('.row-tracking-badges').html(badgeHtml);
-                    } else {
-                        $row.find('.row-tracking-badges').html('<span class="badge bg-light text-muted border tracking-badge" style="cursor:pointer; font-size:0.68rem;" title="Click to add IMEIs"><i class="fas fa-barcode me-1"></i>Add Serial</span>');
+                        $('#modalSelectSerial').modal('hide');
+                        $row.find('.price').focus().select();
                     }
-
-                    $('#modalSelectSerial').modal('hide');
-                    $row.find('.price').focus().select();
-                }
+                });
             });
 
             // Re-open Batch or Serial Modal on clicking tracking badge

@@ -367,6 +367,7 @@ Route::middleware('auth')->group(function () {
 
     route::get('/Purchase', [PurchaseController::class, 'index'])->middleware('permission:purchases.view')->name('Purchase.home');
     route::get('/add/Purchase', [PurchaseController::class, 'add_purchase'])->middleware('permission:purchases.create')->name('add_purchase');
+    Route::post('/purchase/check-duplicate-serials', [PurchaseController::class, 'checkDuplicateSerials'])->middleware('permission:purchases.create|purchases.edit')->name('purchase.check_duplicate_serials');
     Route::get('/purchase/quick', [PurchaseController::class, 'quickCreate'])->middleware('permission:purchases.create')->name('purchase.quick_create');
     Route::post('/purchase/quick', [PurchaseController::class, 'quickStore'])->middleware('permission:purchases.create')->name('purchase.quick_store');
     
