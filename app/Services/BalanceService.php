@@ -1420,9 +1420,33 @@ class BalanceService
     }
 
     /**
-     * Get Expense Account opening balance strictly before a specific date (Y-m-d).
+     * Get all Chart of Accounts for the general Account Ledger
+     * (Cash, Bank, Cheque, Capital, Revenue, Liability, Expense, etc.).
      */
-    public function getExpenseAccountBalanceBeforeDate(int $accountId, string $date): float
+    public function getChartAccounts(?int $headId = null)
+    {
+        $query = Account::query()
+            ->leftJoin('account_heads', 'account_heads.id', '=', 'accounts.head_id');
+
+        if ($headId) {
+            $query->where('accounts.head_id', $headId);
+        }
+
+        return $query->select(
+                'accounts.*',
+                'account_heads.name as head_name',
+                'account_heads.type as head_type'
+            )
+            ->orderByRaw('CASE WHEN account_heads.name IS NULL THEN 1 ELSE 0 END')
+            ->orderBy('account_heads.name', 'asc')
+            ->orderBy('accounts.title', 'asc')
+            ->get();
+    }
+
+    /**
+     * Get Account opening balance strictly before a specific date (Y-m-d).
+     */
+    public function getAccountBalanceBeforeDate(int $accountId, string $date): float
     {
         $account = Account::with('head')->find($accountId);
         if (! $account) {
@@ -1445,6 +1469,22 @@ class BalanceService
         $balance = $signedOpening + ($priorDr - $priorCr);
 
         return $isCreditNormal ? -$balance : $balance;
+    }
+
+    /**
+     * Get Expense Account opening balance strictly before a specific date (Y-m-d).
+     */
+    public function getExpenseAccountBalanceBeforeDate(int $accountId, string $date): float
+    {
+        return $this->getAccountBalanceBeforeDate($accountId, $date);
+    }
+
+    /**
+     * Get complete ledger entries for any Chart of Accounts account within a date range.
+     */
+    public function getAccountLedger(int $accountId, string $startDate, string $endDate): array
+    {
+        return $this->getExpenseAccountLedger($accountId, $startDate, $endDate);
     }
 
     /**

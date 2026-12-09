@@ -4118,7 +4118,7 @@ class ReportingController extends Controller
                 'id'           => $account->id,
                 'title'        => $account->title,
                 'account_code' => $account->account_code ?? '-',
-                'head_name'    => $account->head_name ?? ($account->head->name ?? 'Expense'),
+                'head_name'    => $account->head_name ?? ($account->head->name ?? 'General'),
                 'type'         => $account->type ?? 'Debit',
                 'status'       => (int) ($account->status ?? 1),
             ],
@@ -4130,6 +4130,88 @@ class ReportingController extends Controller
             'entry_count'      => count($ledgerData['transactions']),
             'transactions'     => $ledgerData['transactions'],
         ];
+    }
+
+    public function account_ledger_report(Request $request)
+    {
+        $balanceService = app(\App\Services\BalanceService::class);
+        $accountHeads = \App\Models\AccountHead::orderBy('name')->get();
+        $accounts = $balanceService->getChartAccounts();
+        $selectedAccountId = $request->get('account_id', 'all');
+
+        return view('admin_panel.reporting.account_ledger_report', compact('accountHeads', 'accounts', 'selectedAccountId'));
+    }
+
+    public function fetch_account_ledger(Request $request)
+    {
+        $accountId = $request->account_id;
+        $headId = $request->head_id && $request->head_id !== 'all' ? (int) $request->head_id : null;
+        $start = substr($request->start_date ?: date('Y-m-01'), 0, 10);
+        $end = substr($request->end_date ?: date('Y-m-d'), 0, 10);
+
+        if ($start > $end) {
+            return response()->json(['error' => 'From Date cannot be greater than To Date.'], 422);
+        }
+
+        $balanceService = app(\App\Services\BalanceService::class);
+        $accounts = $balanceService->getChartAccounts($headId);
+
+        if (! $accountId || $accountId === 'all') {
+            $groups = [];
+            $grandOpening = 0.0;
+            $grandDebit = 0.0;
+            $grandCredit = 0.0;
+            $grandClosing = 0.0;
+
+            foreach ($accounts as $acc) {
+                $group = $this->buildExpenseAccountGroup($acc, $start, $end, $balanceService);
+
+                if (
+                    abs($group['opening_balance']) < 0.005
+                    && abs($group['closing_balance']) < 0.005
+                    && $group['entry_count'] === 0
+                ) {
+                    continue;
+                }
+
+                $grandOpening += $group['opening_balance'];
+                $grandDebit += $group['total_debit'];
+                $grandCredit += $group['total_credit'];
+                $grandClosing += $group['closing_balance'];
+                $groups[] = $group;
+            }
+
+            return response()->json([
+                'mode'            => 'all',
+                'account'         => ['id' => 'all', 'title' => 'All Accounts', 'account_code' => '', 'head_name' => 'All Heads'],
+                'opening_balance' => round($grandOpening, 2),
+                'total_debit'     => round($grandDebit, 2),
+                'total_credit'    => round($grandCredit, 2),
+                'closing_balance' => round($grandClosing, 2),
+                'account_groups'  => $groups,
+                'transactions'    => [],
+                'report_period'   => "$start to $end",
+            ]);
+        }
+
+        $account = $balanceService->getChartAccounts()->firstWhere('id', (int) $accountId);
+        if (! $account) {
+            return response()->json(['error' => 'Account not found.'], 404);
+        }
+
+        $group = $this->buildExpenseAccountGroup($account, $start, $end, $balanceService);
+
+        return response()->json([
+            'mode'            => 'single',
+            'account'         => $group['account'],
+            'opening_balance' => $group['opening_balance'],
+            'total_debit'     => $group['total_debit'],
+            'total_credit'    => $group['total_credit'],
+            'closing_balance' => $group['closing_balance'],
+            'account_groups'  => [$group],
+            'transactions'    => $group['transactions'],
+            'report_period'   => "$start to $end",
+        ]);
     }
 
     public function balance_sheet_report()

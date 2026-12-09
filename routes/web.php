@@ -644,6 +644,9 @@ Route::middleware('auth')->group(function () {
     Route::get('report/expense/ledger', [ReportingController::class, 'expense_ledger_report'])->name('report.expense.ledger');
     Route::get('report/expense-ledger/fetch', [ReportingController::class, 'fetch_expense_ledger'])->name('report.expense.ledger.fetch');
 
+    Route::get('report/account/ledger', [ReportingController::class, 'account_ledger_report'])->name('report.account.ledger');
+    Route::get('report/account-ledger/fetch', [ReportingController::class, 'fetch_account_ledger'])->name('report.account.ledger.fetch');
+
     Route::get('reports/onhand', [ReportingController::class, 'onhand'])->middleware('permission:inventory.onhand.view')->name('reports.onhand');
 
     // Return modules list for permission dropdowns (AJAX)

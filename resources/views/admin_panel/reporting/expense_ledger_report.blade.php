@@ -457,6 +457,10 @@
         <div class="card-body p-2">
             <div class="summary-pill-bar">
                 <div class="stat-pill" style="background: #f8fafc; border-color: #cbd5e1;">
+                    <div class="stat-label text-muted">Account Name</div>
+                    <div class="stat-val text-dark text-truncate" id="pillAccountName" title="All Expense Accounts">All Expense Accounts</div>
+                </div>
+                <div class="stat-pill" style="background: #f8fafc; border-color: #cbd5e1;">
                     <div class="stat-label text-muted">Opening Balance</div>
                     <div class="stat-val text-dark" id="pillOpeningBalance">Rs 0.00</div>
                 </div>
@@ -751,7 +755,9 @@
             let grandDebit = parseFloat(res.total_debit || 0);
             let grandCredit = parseFloat(res.total_credit || 0);
             let grandClosing = parseFloat(res.closing_balance || 0);
+            let accNameSummary = res.account ? res.account.title : 'All Expense Accounts';
 
+            $('#pillAccountName').text(accNameSummary).attr('title', accNameSummary);
             $('#pillOpeningBalance, #mobPillOpeningBalance').text('Rs ' + fmtMoney(Math.abs(grandOpening)) + ' ' + (grandOpening >= 0 ? 'Dr' : 'Cr'));
             $('#pillTotalDebit, #mobPillTotalDebit').text('Rs ' + fmtMoney(grandDebit));
             $('#pillTotalCredit, #mobPillTotalCredit').text('Rs ' + fmtMoney(grandCredit));
@@ -845,13 +851,14 @@
                                 <table class="table table-hover align-middle mb-0 exp-acc-table">
                                     <thead>
                                         <tr>
-                                            <th class="text-center" style="width: 6%;">S.No</th>
-                                            <th style="width: 11%;">Date</th>
-                                            <th style="width: 16%;">Voucher Number</th>
-                                            <th>Description / Narration</th>
-                                            <th class="text-end" style="width: 12%;">Debit</th>
-                                            <th class="text-end" style="width: 12%;">Credit</th>
-                                            <th class="text-end" style="width: 15%;">Running Balance</th>
+                                            <th class="text-center" style="width: 5%;">S.No</th>
+                                            <th style="width: 10%;">Date</th>
+                                            <th style="width: 14%;">Voucher No</th>
+                                            <th style="width: 12%;">Voucher Type</th>
+                                            <th>Description</th>
+                                            <th class="text-end" style="width: 11%;">Debit</th>
+                                            <th class="text-end" style="width: 11%;">Credit</th>
+                                            <th class="text-end" style="width: 14%;">Running Balance</th>
                                         </tr>
                                     </thead>
                                     <tbody id="expGroupTableBody_${idx}"></tbody>
@@ -892,6 +899,7 @@
                     <td class="text-center text-muted">-</td>
                     <td class="text-nowrap text-muted">-</td>
                     <td>-</td>
+                    <td>-</td>
                     <td>Opening Balance (B/F)</td>
                     <td class="text-end">-</td>
                     <td class="text-end">-</td>
@@ -911,7 +919,7 @@
             if (visibleTx.length === 0) {
                 deskHtml += `
                     <tr>
-                        <td colspan="7" class="text-center text-muted py-3">No journal entries or vouchers found for this period.</td>
+                        <td colspan="8" class="text-center text-muted py-3">No journal entries or vouchers found for this period.</td>
                     </tr>
                 `;
                 mobHtml += `<div class="text-center text-muted py-3 small">No journal entries or vouchers found for this period.</div>`;
@@ -928,16 +936,15 @@
                     ? `<a href="${t.voucher_url}" target="_blank" class="badge bg-primary-subtle text-primary border border-primary-subtle font-monospace text-decoration-none py-1 px-2 shadow-sm" title="View & Print Voucher"><i class="fas fa-file-invoice me-1"></i>${escapeHtml(t.voucher_no)} <i class="fas fa-external-link-alt ms-1" style="font-size: 8.5px;"></i></a>`
                     : `<span class="badge bg-light text-dark border font-monospace">${escapeHtml(t.voucher_no || '-')}</span>`;
 
-                let typeTag = t.voucher_type
-                    ? `<span class="badge bg-secondary-subtle text-secondary border ms-1" style="font-size: 10px;">${escapeHtml(t.voucher_type)}</span>`
-                    : '';
+                let typeBadge = `<span class="badge bg-secondary-subtle text-secondary border">${escapeHtml(t.voucher_type || 'Journal Entry')}</span>`;
 
                 deskHtml += `
                     <tr>
                         <td class="text-center text-muted fw-semibold">${sno}</td>
                         <td class="text-nowrap small">${escapeHtml(t.date)}</td>
                         <td>${voucherBadge}</td>
-                        <td>${escapeHtml(t.description || '-')}${typeTag}</td>
+                        <td>${typeBadge}</td>
+                        <td>${escapeHtml(t.description || '-')}</td>
                         <td class="text-end text-danger fw-semibold">${debit > 0 ? 'Rs ' + fmtMoney(debit) : '-'}</td>
                         <td class="text-end text-success fw-semibold">${credit > 0 ? 'Rs ' + fmtMoney(credit) : '-'}</td>
                         <td class="text-end fw-bold ${meta.cls}">Rs ${fmtMoney(Math.abs(bal))} <small class="text-muted" style="font-size:0.75em;">${meta.label}</small></td>
@@ -947,7 +954,7 @@
                 mobHtml += `
                     <div class="mob-card p-2 mb-2">
                         <div class="d-flex justify-content-between align-items-center mb-1">
-                            <div><span class="badge bg-dark me-1">#${sno}</span>${voucherBadge}</div>
+                            <div><span class="badge bg-dark me-1">#${sno}</span>${voucherBadge} ${typeBadge}</div>
                             <small class="text-muted" style="font-size: 10.5px;">${escapeHtml(t.date)}</small>
                         </div>
                         <div class="mb-1">
@@ -977,7 +984,7 @@
             let closeMeta = getBalanceMeta(closeBal, isCrNormal);
             deskHtml += `
                 <tr class="fw-bold bg-light">
-                    <td colspan="4" class="text-end text-dark">Account Totals:</td>
+                    <td colspan="5" class="text-end text-dark">Account Totals:</td>
                     <td class="text-end text-danger">Rs ${fmtMoney(g.total_debit)}</td>
                     <td class="text-end text-success">Rs ${fmtMoney(g.total_credit)}</td>
                     <td class="text-end ${closeMeta.cls}">Rs ${fmtMoney(Math.abs(closeBal))} <small class="text-muted" style="font-size:0.75em;">${closeMeta.label}</small></td>
@@ -1016,18 +1023,20 @@
             let rows = `
                 <thead>
                     <tr>
-                        <th style="width: 6%;">S.No</th>
-                        <th class="text-left" style="width: 11%;">Date</th>
-                        <th class="text-left" style="width: 16%;">Voucher No</th>
-                        <th class="text-left">Description / Narration</th>
-                        <th class="text-right" style="width: 12%;">Debit</th>
-                        <th class="text-right" style="width: 12%;">Credit</th>
-                        <th class="text-right" style="width: 15%;">Running Balance</th>
+                        <th style="width: 5%;">S.No</th>
+                        <th class="text-left" style="width: 10%;">Date</th>
+                        <th class="text-left" style="width: 14%;">Voucher No</th>
+                        <th class="text-left" style="width: 13%;">Voucher Type</th>
+                        <th class="text-left">Description</th>
+                        <th class="text-right" style="width: 11%;">Debit</th>
+                        <th class="text-right" style="width: 11%;">Credit</th>
+                        <th class="text-right" style="width: 14%;">Running Balance</th>
                     </tr>
                 </thead>
                 <tbody>
                     <tr>
                         <td>-</td>
+                        <td class="text-left fw-bold">-</td>
                         <td class="text-left fw-bold">-</td>
                         <td class="text-left fw-bold">-</td>
                         <td class="text-left fw-bold">Opening Balance (B/F)</td>
@@ -1048,6 +1057,7 @@
                         <td>${t.sno || (i + 1)}</td>
                         <td class="text-left">${escapeHtml(t.date || '-')}</td>
                         <td class="text-left font-monospace">${escapeHtml(t.voucher_no || '-')}</td>
+                        <td class="text-left">${escapeHtml(t.voucher_type || 'Journal Entry')}</td>
                         <td class="text-left">${escapeHtml(t.description || '-')}</td>
                         <td class="text-right">${debit > 0 ? fmtMoney(debit) : '-'}</td>
                         <td class="text-right">${credit > 0 ? fmtMoney(credit) : '-'}</td>
@@ -1058,7 +1068,7 @@
 
             rows += `
                     <tr>
-                        <td colspan="4" class="text-right fw-bold">Total:</td>
+                        <td colspan="5" class="text-right fw-bold">Total:</td>
                         <td class="text-right fw-bold">${fmtMoney(g.total_debit)}</td>
                         <td class="text-right fw-bold">${fmtMoney(g.total_credit)}</td>
                         <td class="text-right fw-bold">${fmtMoney(Math.abs(closeBal))} ${closeMeta.label}</td>

@@ -38,6 +38,61 @@ class AccountsAndHeadsSeeder extends Seeder
                 ['title' => 'Cash in Hand', 'head_id' => $cashHead->id],
                 ['account_code' => 'CASH', 'opening_balance' => 0, 'type' => 'Debit', 'status' => 1]
             );
+
+            // Equity & Capital head + Owner's Capital
+            $equityHead = AccountHead::firstOrCreate(
+                ['name' => 'Equity & Capital'],
+                ['type' => 'Equity', 'opening_balance' => 0]
+            );
+            Account::firstOrCreate(
+                ['account_code' => 'CAP-0001'],
+                [
+                    'head_id'         => $equityHead->id,
+                    'title'           => "Owner's Capital",
+                    'opening_balance' => 0,
+                    'current_balance' => 0,
+                    'type'            => 'Credit',
+                    'status'          => 1,
+                ]
+            );
+
+            // Expense head + standard expense accounts
+            $expenseHead = AccountHead::firstOrCreate(
+                ['name' => 'Expense'],
+                ['type' => 'Expense', 'opening_balance' => 0]
+            );
+            Account::firstOrCreate(
+                ['title' => 'Petrol Expense', 'head_id' => $expenseHead->id],
+                ['account_code' => 'EXP-006', 'opening_balance' => 0, 'current_balance' => 0, 'type' => 'Debit', 'status' => 1]
+            );
+            Account::firstOrCreate(
+                ['title' => 'Office Expense', 'head_id' => $expenseHead->id],
+                ['account_code' => 'EXP-007', 'opening_balance' => 0, 'current_balance' => 0, 'type' => 'Debit', 'status' => 1]
+            );
+
+            // Revenue / Income head + Other Income
+            $revenueHead = AccountHead::firstOrCreate(
+                ['name' => 'Revenue & Income'],
+                ['type' => 'Revenue', 'opening_balance' => 0]
+            );
+            Account::firstOrCreate(
+                ['title' => 'Other Income', 'head_id' => $revenueHead->id],
+                ['account_code' => 'INC-0001', 'opening_balance' => 0, 'current_balance' => 0, 'type' => 'Credit', 'status' => 1]
+            );
+
+            // Fixed Assets head + standard fixed asset accounts
+            $fixedAssetHead = AccountHead::firstOrCreate(
+                ['name' => 'Fixed Assets'],
+                ['type' => 'Asset', 'opening_balance' => 0]
+            );
+            Account::firstOrCreate(
+                ['title' => 'Furniture & Fixtures', 'head_id' => $fixedAssetHead->id],
+                ['account_code' => 'FA-0001', 'opening_balance' => 0, 'current_balance' => 0, 'type' => 'Debit', 'status' => 1]
+            );
+            Account::firstOrCreate(
+                ['title' => 'Office Equipment', 'head_id' => $fixedAssetHead->id],
+                ['account_code' => 'FA-0002', 'opening_balance' => 0, 'current_balance' => 0, 'type' => 'Debit', 'status' => 1]
+            );
         });
     }
 }

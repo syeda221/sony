@@ -1152,6 +1152,8 @@
                                         @canany(['expense.ledger.view', 'vendor.ledger.view', 'customer.ledger.view', 'profit.loss.report.view', 'balance.sheet.report.view', 'trial.balance.report.view'])
                                             <li><a href="{{ route('report.expense.ledger') }}"><i
                                                         class="fa-solid fa-receipt"></i> Expense Ledger</a></li>
+                                            <li><a href="{{ route('report.account.ledger') }}"><i
+                                                        class="fa-solid fa-landmark"></i> Account Ledger</a></li>
                                         @endcanany
 
 
