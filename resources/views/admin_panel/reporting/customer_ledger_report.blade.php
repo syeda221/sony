@@ -383,6 +383,9 @@
 
                     {{-- Last Buttons with X-Axis Gap --}}
                     <div class="d-flex align-items-center ms-auto" style="gap: 10px !important;">
+                        <button type="button" class="btn btn-success btn-sm px-3 fw-bold d-none align-items-center btnWhatsAppCustomer" style="height: 32px; border-radius: 6px; font-size: .78rem; background-color: #25D366; border-color: #25D366; color: #fff; margin-right: 8px !important;">
+                            <i class="fab fa-whatsapp me-1"></i> WhatsApp
+                        </button>
                         <button type="button" class="btn btn-primary btn-sm px-3 fw-bold d-inline-flex align-items-center btnSearchTrigger" style="height: 32px; border-radius: 6px; font-size: .78rem; margin-right: 8px !important;">
                             <i class="fas fa-filter me-1"></i> Generate
                         </button>
@@ -442,7 +445,7 @@
                         <select name="customer_id" id="customer_id_desk" class="form-select form-select-sm select2 customerSelect">
                             <option value="all" data-zone="">-- All Customers --</option>
                             @foreach ($customers as $c)
-                                <option value="{{ $c->id }}" data-zone="{{ $c->zone }}" data-province="{{ $c->province ?? '' }}" data-city="{{ $c->city ?? '' }}" data-area="{{ $c->area ?? '' }}" {{ (string)request('customer_id') === (string)$c->id ? 'selected' : '' }}>{{ $c->customer_name }}</option>
+                                <option value="{{ $c->id }}" data-mobile="{{ $c->mobile ?? '' }}" data-mobile2="{{ $c->mobile_2 ?? '' }}" data-zone="{{ $c->zone }}" data-province="{{ $c->province ?? '' }}" data-city="{{ $c->city ?? '' }}" data-area="{{ $c->area ?? '' }}" {{ (string)request('customer_id') === (string)$c->id ? 'selected' : '' }}>{{ $c->customer_name }}</option>
                             @endforeach
                         </select>
                     </div>
@@ -517,7 +520,7 @@
                         <select name="customer_id" class="form-select form-select-sm select2 customerSelect">
                             <option value="all" data-zone="">-- All Customers --</option>
                             @foreach ($customers as $c)
-                                <option value="{{ $c->id }}" data-zone="{{ $c->zone }}" data-province="{{ $c->province ?? '' }}" data-city="{{ $c->city ?? '' }}" data-area="{{ $c->area ?? '' }}" {{ (string)request('customer_id') === (string)$c->id ? 'selected' : '' }}>{{ $c->customer_name }}</option>
+                                <option value="{{ $c->id }}" data-mobile="{{ $c->mobile ?? '' }}" data-mobile2="{{ $c->mobile_2 ?? '' }}" data-zone="{{ $c->zone }}" data-province="{{ $c->province ?? '' }}" data-city="{{ $c->city ?? '' }}" data-area="{{ $c->area ?? '' }}" {{ (string)request('customer_id') === (string)$c->id ? 'selected' : '' }}>{{ $c->customer_name }}</option>
                             @endforeach
                         </select>
                     </div>
@@ -554,6 +557,9 @@
                     {{-- 6. Centralized Reset & Print Actions With Horizontal Gap --}}
                     <div class="col-12">
                         <div class="d-flex align-items-center justify-content-center gap-2 pt-1" style="gap: 10px !important;">
+                            <button type="button" class="btn btn-success btn-sm flex-fill fw-bold d-none btnWhatsAppCustomer" style="font-size: 11px; background-color: #25D366; border-color: #25D366; color: #fff; margin-right: 8px !important;">
+                                <i class="fab fa-whatsapp me-1"></i> WhatsApp
+                            </button>
                             <button type="button" class="btn btn-light border btn-sm flex-fill fw-bold text-secondary btnResetTrigger" style="font-size: 11px; margin-right: 8px !important;">
                                 <i class="fas fa-undo me-1"></i> Reset
                             </button>
@@ -772,6 +778,7 @@
                     }
                 });
                 $('.customerSelect').val('all').trigger('change.select2');
+                updateWhatsAppButton();
             });
             $('.customerSelect').on('change', function() {
                 let val = $(this).val();
@@ -779,6 +786,7 @@
                 if ($('.customerSelect').hasClass('select2-hidden-accessible')) {
                     $('.customerSelect').trigger('change.select2');
                 }
+                updateWhatsAppButton();
             });
             $('.quickFilterSelect').on('change', function() {
                 let val = $(this).val();
@@ -812,6 +820,51 @@
                 loadLedger();
             });
 
+            function formatWhatsAppNumber(rawPhone) {
+                let raw = String(rawPhone || '').trim();
+                if (!raw) return '';
+                let hasPlus = raw.startsWith('+');
+                let digits = raw.replace(/\D/g, '');
+                if (!digits) return '';
+                if (digits.startsWith('00')) {
+                    digits = digits.substring(2);
+                } else if (!hasPlus && digits.startsWith('0')) {
+                    // Convert local 03xx... format to 923xx...
+                    digits = '92' + digits.substring(1);
+                }
+                return digits;
+            }
+
+            function updateWhatsAppButton() {
+                let $selected = $('#customer_id_desk option:selected');
+                if (!$selected.length) {
+                    $selected = $('.customerSelect:first option:selected');
+                }
+                let cid = $selected.val();
+                let $btns = $('.btnWhatsAppCustomer');
+                if (cid && cid !== 'all') {
+                    let mobile = $selected.attr('data-mobile') || $selected.attr('data-mobile2') || '';
+                    let cname = $selected.text().trim();
+                    $btns.attr('data-phone', mobile).attr('data-name', cname);
+                    $btns.removeClass('d-none').addClass('d-inline-flex');
+                } else {
+                    $btns.removeClass('d-inline-flex').addClass('d-none');
+                }
+            }
+
+            $(document).on('click', '.btnWhatsAppCustomer', function() {
+                let rawPhone = $(this).attr('data-phone') || '';
+                let cname = $(this).attr('data-name') || 'Customer';
+                let cleanPhone = formatWhatsAppNumber(rawPhone);
+                if (!cleanPhone) {
+                    alert('No mobile number is saved for "' + cname + '". Please add a mobile number to open WhatsApp Web.');
+                    return;
+                }
+                window.open('https://web.whatsapp.com/send?phone=' + encodeURIComponent(cleanPhone), '_blank', 'noopener,noreferrer');
+            });
+
+            updateWhatsAppButton();
+
             // Auto-load ledger on page load
             loadLedger();
 
@@ -826,6 +879,7 @@
                 $('.customerSelect').val('all').trigger('change');
                 $('.provinceLedgerInput, .cityLedgerInput, .areaLedgerInput').val('');
                 $('.quickFilterSelect').val('custom');
+                updateWhatsAppButton();
                 loadLedger();
             });
 
@@ -899,6 +953,16 @@
                         `;
                     }
 
+                    let wpHeaderBtn = '';
+                    if (res.mode === 'single' && res.customer) {
+                        let custPhone = res.customer.mobile || res.customer.mobile_2 || '';
+                        wpHeaderBtn = `
+                            <button type="button" class="btn btn-success btn-sm fw-bold me-2 btnWhatsAppCustomer" data-phone="${escapeHtml(custPhone)}" data-name="${escapeHtml(res.customer.customer_name || '')}" style="background-color: #25D366; border-color: #25D366; color: #fff; border-radius: 6px;">
+                                <i class="fab fa-whatsapp me-1"></i> WhatsApp
+                            </button>
+                        `;
+                    }
+
                     // Build Header
                     $("#ledgerHeader").html(`
                         <div class="w-100">
@@ -907,7 +971,8 @@
                                     <h6 class="fw-bold text-dark mb-0">${res.customer.customer_name} ${bothBadge}</h6>
                                     <small class="text-muted">Period: <strong>${displayStart}</strong> to <strong>${displayEnd}</strong></small>
                                 </div>
-                                <div>
+                                <div class="d-flex align-items-center flex-wrap gap-2">
+                                     ${wpHeaderBtn}
                                      <span class="badge bg-primary text-white p-2 shadow-sm font-monospace">Statement of Account</span>
                                 </div>
                             </div>

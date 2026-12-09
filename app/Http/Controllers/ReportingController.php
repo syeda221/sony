@@ -3432,7 +3432,7 @@ class ReportingController extends Controller
 
     public function customer_ledger_report()
     {
-        $customers = DB::table('customers')->select('id', 'customer_name', 'zone', 'province', 'city', 'area')->get();
+        $customers = DB::table('customers')->select('id', 'customer_name', 'mobile', 'mobile_2', 'zone', 'province', 'city', 'area')->get();
         $zones = \App\Models\Zone::orderBy('zone')->get();
 
         return view('admin_panel.reporting.customer_ledger_report', compact('customers', 'zones'));
