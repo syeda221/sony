@@ -2594,16 +2594,20 @@ class ReportingController extends Controller
             }
         }
 
-        // 3. Calculate Expenses
+        // 3. Calculate Expenses (including Sales Officer commission payouts)
         $expenseQueryV1 = DB::table('expense_vouchers');
         $expenseQueryV2 = DB::table('voucher_masters')->where('voucher_type', 'expense');
+        $salesOfficerPayoutQuery = DB::table('sales_officer_payouts');
 
         if ($start && $end) {
             $expenseQueryV1->whereBetween('entry_date', [$start, $end]);
             $expenseQueryV2->whereBetween('date', [$start, $end]);
+            $salesOfficerPayoutQuery->whereBetween('date', [substr($start, 0, 10), substr($end, 0, 10)]);
         }
 
-        $totalExpenses = $expenseQueryV1->sum('total_amount') + $expenseQueryV2->sum('total_amount');
+        $totalExpenses = $expenseQueryV1->sum('total_amount')
+            + $expenseQueryV2->sum('total_amount')
+            + $salesOfficerPayoutQuery->sum('amount');
 
         // 4. Top 10 Customers by Profit
         $allCustomers = DB::table('customers')->get();
@@ -3376,22 +3380,28 @@ class ReportingController extends Controller
                 ];
             });
 
-            // Calculate Expenses for date range
+            // Calculate Expenses for date range (including Sales Officer commission payouts)
             $expenseQueryV1 = DB::table('expense_vouchers');
             $expenseQueryV2 = DB::table('voucher_masters')->where('voucher_type', 'expense');
+            $salesOfficerPayoutQuery = DB::table('sales_officer_payouts');
 
             if ($start && $end) {
                 $expenseQueryV1->whereDate('entry_date', '>=', $start)->whereDate('entry_date', '<=', $end);
                 $expenseQueryV2->whereDate('date', '>=', $start)->whereDate('date', '<=', $end);
+                $salesOfficerPayoutQuery->whereDate('date', '>=', $start)->whereDate('date', '<=', $end);
             } elseif ($start) {
                 $expenseQueryV1->whereDate('entry_date', '>=', $start);
                 $expenseQueryV2->whereDate('date', '>=', $start);
+                $salesOfficerPayoutQuery->whereDate('date', '>=', $start);
             } elseif ($end) {
                 $expenseQueryV1->whereDate('entry_date', '<=', $end);
                 $expenseQueryV2->whereDate('date', '<=', $end);
+                $salesOfficerPayoutQuery->whereDate('date', '<=', $end);
             }
 
-            $totalExpenses = (float) $expenseQueryV1->sum('total_amount') + (float) $expenseQueryV2->sum('total_amount');
+            $totalExpenses = (float) $expenseQueryV1->sum('total_amount')
+                + (float) $expenseQueryV2->sum('total_amount')
+                + (float) $salesOfficerPayoutQuery->sum('amount');
 
             // Calculate Total COGS for fetched sales
             $totalCogs = 0;
@@ -4014,6 +4024,110 @@ class ReportingController extends Controller
             'closing_balance' => round((float) $ledgerData['closing_balance'], 2),
             'entry_count'     => count($transactions),
             'transactions'    => $transactions,
+        ];
+    }
+
+    public function expense_ledger_report(Request $request)
+    {
+        $balanceService = app(\App\Services\BalanceService::class);
+        $expenseAccounts = $balanceService->getExpenseAccounts();
+        $selectedAccountId = $request->get('account_id', 'all');
+
+        return view('admin_panel.reporting.expense_ledger_report', compact('expenseAccounts', 'selectedAccountId'));
+    }
+
+    public function fetch_expense_ledger(Request $request)
+    {
+        $accountId = $request->account_id;
+        $start = substr($request->start_date ?: date('Y-m-01'), 0, 10);
+        $end = substr($request->end_date ?: date('Y-m-d'), 0, 10);
+
+        if ($start > $end) {
+            return response()->json(['error' => 'From Date cannot be greater than To Date.'], 422);
+        }
+
+        $balanceService = app(\App\Services\BalanceService::class);
+        $expenseAccounts = $balanceService->getExpenseAccounts();
+
+        if (! $accountId || $accountId === 'all') {
+            $groups = [];
+            $grandOpening = 0.0;
+            $grandDebit = 0.0;
+            $grandCredit = 0.0;
+            $grandClosing = 0.0;
+
+            foreach ($expenseAccounts as $acc) {
+                $group = $this->buildExpenseAccountGroup($acc, $start, $end, $balanceService);
+
+                // Skip completely inactive zero-balance accounts with no entries in All Accounts mode
+                if (
+                    abs($group['opening_balance']) < 0.005
+                    && abs($group['closing_balance']) < 0.005
+                    && $group['entry_count'] === 0
+                ) {
+                    continue;
+                }
+
+                $grandOpening += $group['opening_balance'];
+                $grandDebit += $group['total_debit'];
+                $grandCredit += $group['total_credit'];
+                $grandClosing += $group['closing_balance'];
+                $groups[] = $group;
+            }
+
+            return response()->json([
+                'mode'            => 'all',
+                'account'         => ['id' => 'all', 'title' => 'All Expense Accounts', 'account_code' => '', 'head_name' => 'Expense'],
+                'opening_balance' => round($grandOpening, 2),
+                'total_debit'     => round($grandDebit, 2),
+                'total_credit'    => round($grandCredit, 2),
+                'closing_balance' => round($grandClosing, 2),
+                'account_groups'  => $groups,
+                'transactions'    => [],
+                'report_period'   => "$start to $end",
+            ]);
+        }
+
+        $account = $expenseAccounts->firstWhere('id', (int) $accountId);
+        if (! $account) {
+            return response()->json(['error' => 'Expense account not found.'], 404);
+        }
+
+        $group = $this->buildExpenseAccountGroup($account, $start, $end, $balanceService);
+
+        return response()->json([
+            'mode'            => 'single',
+            'account'         => $group['account'],
+            'opening_balance' => $group['opening_balance'],
+            'total_debit'     => $group['total_debit'],
+            'total_credit'    => $group['total_credit'],
+            'closing_balance' => $group['closing_balance'],
+            'account_groups'  => [$group],
+            'transactions'    => $group['transactions'],
+            'report_period'   => "$start to $end",
+        ]);
+    }
+
+    private function buildExpenseAccountGroup(object $account, string $start, string $end, \App\Services\BalanceService $balanceService): array
+    {
+        $ledgerData = $balanceService->getExpenseAccountLedger((int) $account->id, $start, $end);
+
+        return [
+            'account' => [
+                'id'           => $account->id,
+                'title'        => $account->title,
+                'account_code' => $account->account_code ?? '-',
+                'head_name'    => $account->head_name ?? ($account->head->name ?? 'Expense'),
+                'type'         => $account->type ?? 'Debit',
+                'status'       => (int) ($account->status ?? 1),
+            ],
+            'opening_balance'  => $ledgerData['opening_balance'],
+            'total_debit'      => $ledgerData['total_debit'],
+            'total_credit'     => $ledgerData['total_credit'],
+            'closing_balance'  => $ledgerData['closing_balance'],
+            'is_credit_normal' => $ledgerData['is_credit_normal'],
+            'entry_count'      => count($ledgerData['transactions']),
+            'transactions'     => $ledgerData['transactions'],
         ];
     }
 
@@ -5256,14 +5370,16 @@ class ReportingController extends Controller
         $purchasesToday = DB::table('purchases')->whereDate('purchase_date', $today)->sum('net_amount');
         $purchasesMonth = DB::table('purchases')->whereBetween('purchase_date', [$startOfMonth, $endOfMonth])->sum('net_amount');
 
-        // Expenses
+        // Expenses (including Sales Officer commission payouts)
         $expensesTodayV1 = DB::table('expense_vouchers')->where('entry_date', $today)->sum('total_amount');
         $expensesTodayV2 = DB::table('voucher_masters')->where('voucher_type', 'expense')->where('date', $today)->sum('total_amount');
-        $expensesToday = $expensesTodayV1 + $expensesTodayV2;
+        $expensesTodaySO = DB::table('sales_officer_payouts')->whereDate('date', $today)->sum('amount');
+        $expensesToday = $expensesTodayV1 + $expensesTodayV2 + $expensesTodaySO;
 
         $expensesMonthV1 = DB::table('expense_vouchers')->whereBetween('entry_date', [$startOfMonth, $endOfMonth])->sum('total_amount');
         $expensesMonthV2 = DB::table('voucher_masters')->where('voucher_type', 'expense')->whereBetween('date', [$startOfMonth, $endOfMonth])->sum('total_amount');
-        $expensesMonth = $expensesMonthV1 + $expensesMonthV2;
+        $expensesMonthSO = DB::table('sales_officer_payouts')->whereBetween('date', [$startOfMonth, $endOfMonth])->sum('amount');
+        $expensesMonth = $expensesMonthV1 + $expensesMonthV2 + $expensesMonthSO;
 
         // Cash & Bank Balances
         $cashAccounts = DB::table('accounts')

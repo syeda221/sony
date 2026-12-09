@@ -1345,4 +1345,303 @@ class BalanceService
 
         return round($total, 2);
     }
+
+    /**
+     * Get all Expense Accounts from Chart of Accounts.
+     * Matches accounts under Expense heads, EXP-* codes, FREIGHT, or Expense titles,
+     * while excluding the system Purchase COGS control account (PURCHASE).
+     */
+    public function getExpenseAccounts()
+    {
+        return Account::query()
+            ->leftJoin('account_heads', 'account_heads.id', '=', 'accounts.head_id')
+            ->where(function ($q) {
+                $q->where('account_heads.type', 'Expense')
+                  ->orWhereRaw("LOWER(COALESCE(account_heads.name, '')) LIKE '%expense%'")
+                  ->orWhereRaw("LOWER(COALESCE(accounts.account_code, '')) LIKE 'exp%'")
+                  ->orWhere('accounts.account_code', 'FREIGHT')
+                  ->orWhereRaw("LOWER(COALESCE(accounts.title, '')) LIKE '%expense%'");
+            })
+            ->where(function ($q) {
+                $q->whereNull('accounts.account_code')
+                  ->orWhere('accounts.account_code', '!=', 'PURCHASE');
+            })
+            ->where('accounts.title', '!=', 'Purchase Expense')
+            ->select(
+                'accounts.*',
+                'account_heads.name as head_name',
+                'account_heads.type as head_type'
+            )
+            ->orderBy('accounts.title', 'asc')
+            ->get();
+    }
+
+    /**
+     * Build base posted JournalEntry query for an Expense Account,
+     * excluding draft/cancelled vouchers, draft/cancelled/deleted sales, and soft-deleted purchases.
+     */
+    private function postedAccountJournalQuery(int $accountId)
+    {
+        return DB::table('journal_entries as je')
+            ->leftJoin('voucher_masters as vm', function ($join) {
+                $join->on('vm.id', '=', 'je.source_id')
+                     ->where('je.source_type', '=', VoucherMaster::class);
+            })
+            ->leftJoin('sales as s', function ($join) {
+                $join->on('s.id', '=', 'je.source_id')
+                     ->where('je.source_type', '=', \App\Models\Sale::class);
+            })
+            ->leftJoin('purchases as p', function ($join) {
+                $join->on('p.id', '=', 'je.source_id')
+                     ->where('je.source_type', '=', \App\Models\Purchase::class);
+            })
+            ->where('je.account_id', $accountId)
+            ->where(function ($q) {
+                $q->where('je.source_type', '!=', VoucherMaster::class)
+                  ->orWhereNull('je.source_type')
+                  ->orWhere('vm.status', '=', VoucherMaster::STATUS_POSTED);
+            })
+            ->where(function ($q) {
+                $q->where('je.source_type', '!=', \App\Models\Sale::class)
+                  ->orWhereNull('je.source_type')
+                  ->orWhere(function ($sq) {
+                      $sq->whereNotNull('s.id')
+                         ->whereNotIn('s.sale_status', ['draft', 'cancelled', 'quotation']);
+                  });
+            })
+            ->where(function ($q) {
+                $q->where('je.source_type', '!=', \App\Models\Purchase::class)
+                  ->orWhereNull('je.source_type')
+                  ->orWhere(function ($pq) {
+                      $pq->whereNotNull('p.id')
+                         ->whereNull('p.deleted_at');
+                  });
+            });
+    }
+
+    /**
+     * Get Expense Account opening balance strictly before a specific date (Y-m-d).
+     */
+    public function getExpenseAccountBalanceBeforeDate(int $accountId, string $date): float
+    {
+        $account = Account::with('head')->find($accountId);
+        if (! $account) {
+            return 0.0;
+        }
+
+        $dateOnly = substr($date, 0, 10);
+        $opening = (float) ($account->opening_balance ?? 0);
+        $isCreditNormal = $account->isCreditNormal();
+        $signedOpening = $isCreditNormal ? -$opening : $opening;
+
+        $prior = $this->postedAccountJournalQuery($accountId)
+            ->whereDate('je.entry_date', '<', $dateOnly)
+            ->selectRaw('COALESCE(SUM(je.debit), 0) as total_debit, COALESCE(SUM(je.credit), 0) as total_credit')
+            ->first();
+
+        $priorDr = $prior ? (float) $prior->total_debit : 0.0;
+        $priorCr = $prior ? (float) $prior->total_credit : 0.0;
+
+        $balance = $signedOpening + ($priorDr - $priorCr);
+
+        return $isCreditNormal ? -$balance : $balance;
+    }
+
+    /**
+     * Get complete ledger entries for a single Expense Account within a date range.
+     */
+    public function getExpenseAccountLedger(int $accountId, string $startDate, string $endDate): array
+    {
+        $account = Account::with('head')->find($accountId);
+        if (! $account) {
+            return [
+                'account'          => null,
+                'opening_balance'  => 0.0,
+                'total_debit'      => 0.0,
+                'total_credit'     => 0.0,
+                'closing_balance'  => 0.0,
+                'is_credit_normal' => false,
+                'transactions'     => [],
+            ];
+        }
+
+        $startOnly = substr($startDate, 0, 10);
+        $endOnly = substr($endDate, 0, 10);
+        $isCreditNormal = $account->isCreditNormal();
+        $openingBalance = round($this->getExpenseAccountBalanceBeforeDate($accountId, $startOnly), 2);
+
+        $rawEntries = $this->postedAccountJournalQuery($accountId)
+            ->whereDate('je.entry_date', '>=', $startOnly)
+            ->whereDate('je.entry_date', '<=', $endOnly)
+            ->select('je.id', 'je.source_type', 'je.source_id', 'je.entry_date', 'je.debit', 'je.credit', 'je.description', 'je.party_type', 'je.party_id')
+            ->orderBy('je.entry_date', 'asc')
+            ->orderBy('je.id', 'asc')
+            ->get();
+
+        // Preload sources and parties to avoid N+1 queries
+        $vmIds = $rawEntries->where('source_type', VoucherMaster::class)->pluck('source_id')->filter()->unique()->values();
+        $evIds = $rawEntries->where('source_type', \App\Models\ExpenseVoucher::class)->pluck('source_id')->filter()->unique()->values();
+        $pvIds = $rawEntries->where('source_type', \App\Models\PaymentVoucher::class)->pluck('source_id')->filter()->unique()->values();
+        $rvIds = $rawEntries->where('source_type', \App\Models\ReceiptsVoucher::class)->pluck('source_id')->filter()->unique()->values();
+        $purIds = $rawEntries->where('source_type', \App\Models\Purchase::class)->pluck('source_id')->filter()->unique()->values();
+        $saleIds = $rawEntries->where('source_type', \App\Models\Sale::class)->pluck('source_id')->filter()->unique()->values();
+
+        $voucherMasters = $vmIds->isNotEmpty() ? VoucherMaster::whereIn('id', $vmIds)->get()->keyBy('id') : collect();
+        $expenseVouchers = $evIds->isNotEmpty() ? \App\Models\ExpenseVoucher::whereIn('id', $evIds)->get()->keyBy('id') : collect();
+        $paymentVouchers = $pvIds->isNotEmpty() ? \App\Models\PaymentVoucher::whereIn('id', $pvIds)->get()->keyBy('id') : collect();
+        $receiptVouchers = $rvIds->isNotEmpty() ? \App\Models\ReceiptsVoucher::whereIn('id', $rvIds)->get()->keyBy('id') : collect();
+        $purchases = $purIds->isNotEmpty() ? DB::table('purchases')->whereIn('id', $purIds)->pluck('invoice_no', 'id') : collect();
+        $sales = $saleIds->isNotEmpty() ? DB::table('sales')->whereIn('id', $saleIds)->pluck('invoice_no', 'id') : collect();
+
+        // Map PVIDs to PaymentVoucher IDs for clickable print links on VoucherMaster payment entries
+        $pvidRefs = [];
+        foreach ($voucherMasters as $vm) {
+            if (!empty($vm->remarks) && preg_match('/Ref:\s*([^)]+)/', $vm->remarks, $m)) {
+                $pvidRefs[] = trim($m[1]);
+            }
+        }
+        $pvidToIdMap = !empty($pvidRefs)
+            ? DB::table('payment_vouchers')->whereIn('pvid', $pvidRefs)->pluck('id', 'pvid')
+            : collect();
+
+        $custIds = $rawEntries->where('party_type', Customer::class)->pluck('party_id')->filter()->unique()->values();
+        $vendIds = $rawEntries->where('party_type', \App\Models\Vendor::class)->pluck('party_id')->filter()->unique()->values();
+        $soIds = $rawEntries->where('party_type', \App\Models\SalesOfficer::class)->pluck('party_id')->filter()->unique()->values();
+        $accPartyIds = $rawEntries->where('party_type', Account::class)->pluck('party_id')->filter()->unique()->values();
+
+        $customersMap = $custIds->isNotEmpty() ? DB::table('customers')->whereIn('id', $custIds)->pluck('customer_name', 'id') : collect();
+        $vendorsMap = $vendIds->isNotEmpty() ? DB::table('vendors')->whereIn('id', $vendIds)->pluck('name', 'id') : collect();
+        $soMap = $soIds->isNotEmpty() ? DB::table('sales_officers')->whereIn('id', $soIds)->pluck('name', 'id') : collect();
+        $accMap = $accPartyIds->isNotEmpty() ? DB::table('accounts')->whereIn('id', $accPartyIds)->pluck('title', 'id') : collect();
+
+        $runningBalance = $openingBalance;
+        $totalDebit = 0.0;
+        $totalCredit = 0.0;
+        $transactions = [];
+
+        foreach ($rawEntries as $idx => $entry) {
+            $debit = (float) ($entry->debit ?? 0);
+            $credit = (float) ($entry->credit ?? 0);
+            $totalDebit += $debit;
+            $totalCredit += $credit;
+
+            $runningBalance = $isCreditNormal
+                ? ($runningBalance + $credit - $debit)
+                : ($runningBalance + $debit - $credit);
+
+            $voucherNo = '-';
+            $voucherUrl = null;
+            $voucherType = 'Journal Entry';
+
+            if ($entry->source_type === \App\Models\ExpenseVoucher::class && $entry->source_id) {
+                $ev = $expenseVouchers->get($entry->source_id);
+                $voucherNo = $ev ? ($ev->evid ?: ('EV-' . $ev->id)) : ('EV-' . $entry->source_id);
+                $voucherType = 'Expense Voucher';
+                try {
+                    $voucherUrl = route('expenseprint', $entry->source_id);
+                } catch (\Throwable $e) {
+                }
+            } elseif ($entry->source_type === VoucherMaster::class && $entry->source_id) {
+                $vm = $voucherMasters->get($entry->source_id);
+                if ($vm) {
+                    $voucherNo = $vm->voucher_no;
+                    $voucherType = ucfirst($vm->voucher_type) . ' Voucher';
+                    if (!empty($vm->remarks) && preg_match('/Ref:\s*([^)]+)/', $vm->remarks, $m)) {
+                        $refCode = trim($m[1]);
+                        $voucherNo = $refCode . ' (' . $vm->voucher_no . ')';
+                        if (isset($pvidToIdMap[$refCode])) {
+                            try {
+                                $voucherUrl = route('Paymentprint', $pvidToIdMap[$refCode]);
+                            } catch (\Throwable $e) {
+                            }
+                        }
+                    } elseif ($vm->voucher_type === VoucherMaster::TYPE_PAYMENT) {
+                        try {
+                            $voucherUrl = route('Paymentprint', $vm->id);
+                        } catch (\Throwable $e) {
+                        }
+                    }
+                }
+            } elseif ($entry->source_type === \App\Models\PaymentVoucher::class && $entry->source_id) {
+                $pv = $paymentVouchers->get($entry->source_id);
+                $voucherNo = $pv ? ($pv->pvid ?: ('PV-' . $pv->id)) : ('PV-' . $entry->source_id);
+                $voucherType = 'Payment Voucher';
+                try {
+                    $voucherUrl = route('Paymentprint', $entry->source_id);
+                } catch (\Throwable $e) {
+                }
+            } elseif ($entry->source_type === \App\Models\ReceiptsVoucher::class && $entry->source_id) {
+                $rv = $receiptVouchers->get($entry->source_id);
+                $voucherNo = $rv ? ($rv->rvid ?: ('RV-' . $rv->id)) : ('RV-' . $entry->source_id);
+                $voucherType = 'Receipt Voucher';
+                try {
+                    $voucherUrl = route('print', $entry->source_id);
+                } catch (\Throwable $e) {
+                }
+            } elseif ($entry->source_type === \App\Models\Purchase::class && $entry->source_id) {
+                $invNo = $purchases->get($entry->source_id);
+                $voucherNo = $invNo ?: ('PUR-' . $entry->source_id);
+                $voucherType = 'Purchase';
+                try {
+                    $voucherUrl = route('purchase.invoice', $entry->source_id);
+                } catch (\Throwable $e) {
+                }
+            } elseif ($entry->source_type === \App\Models\Sale::class && $entry->source_id) {
+                $invNo = $sales->get($entry->source_id);
+                $voucherNo = $invNo ?: ('SALE-' . $entry->source_id);
+                $voucherType = 'Sale';
+                try {
+                    $voucherUrl = route('sales.invoice', $entry->source_id);
+                } catch (\Throwable $e) {
+                }
+            } elseif ($entry->source_type === \App\Models\AccountHistory::class && $entry->source_id) {
+                $voucherNo = 'ADJ-' . $entry->source_id;
+                $voucherType = 'Balance Adjustment';
+            } elseif (!empty($entry->description) && preg_match('/#([A-Za-z0-9\-]+)/', $entry->description, $m)) {
+                $voucherNo = $m[1];
+            }
+
+            $partyName = null;
+            if ($entry->party_type === Customer::class && $entry->party_id) {
+                $partyName = $customersMap->get($entry->party_id);
+            } elseif ($entry->party_type === \App\Models\Vendor::class && $entry->party_id) {
+                $partyName = $vendorsMap->get($entry->party_id);
+            } elseif ($entry->party_type === \App\Models\SalesOfficer::class && $entry->party_id) {
+                $partyName = $soMap->get($entry->party_id);
+            } elseif ($entry->party_type === Account::class && $entry->party_id) {
+                $partyName = $accMap->get($entry->party_id);
+            }
+
+            $description = $entry->description ?: $voucherType;
+            if ($partyName && !str_contains(strtolower($description), strtolower($partyName))) {
+                $description .= ' [Party: ' . $partyName . ']';
+            }
+
+            $parsedDate = $entry->entry_date ? \Carbon\Carbon::parse($entry->entry_date) : null;
+
+            $transactions[] = [
+                'sno'          => $idx + 1,
+                'entry_id'     => $entry->id,
+                'sort_date'    => $parsedDate ? $parsedDate->format('Y-m-d') : '1970-01-01',
+                'date'         => $parsedDate ? $parsedDate->format('d-M-Y') : '-',
+                'voucher_no'   => $voucherNo,
+                'voucher_type' => $voucherType,
+                'voucher_url'  => $voucherUrl,
+                'description'  => $description,
+                'debit'        => round($debit, 2),
+                'credit'       => round($credit, 2),
+                'balance'      => round($runningBalance, 2),
+            ];
+        }
+
+        return [
+            'account'          => $account,
+            'opening_balance'  => round($openingBalance, 2),
+            'total_debit'      => round($totalDebit, 2),
+            'total_credit'     => round($totalCredit, 2),
+            'closing_balance'  => round($runningBalance, 2),
+            'is_credit_normal' => $isCreditNormal,
+            'transactions'     => $transactions,
+        ];
+    }
 }

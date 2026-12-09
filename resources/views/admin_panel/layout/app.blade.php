@@ -1110,7 +1110,7 @@
                         </li>
                         <li class="nav-item">
                             @canany(['item.stock.report.view', 'purchase.report.view', 'sale.report.view',
-                                'customer.ledger.view', 'vendor.ledger.view', 'inventory.onhand.view', 'profit.loss.report.view',
+                                'customer.ledger.view', 'vendor.ledger.view', 'expense.ledger.view', 'inventory.onhand.view', 'profit.loss.report.view',
                                 'recovery.report.view', 'payable.report.view', 'parties.balance.report.view', 'aging.report.view', 'balance.sheet.report.view', 'trial.balance.report.view', 'executive.report.view'])
                                 <a href="#" class="nav-link">
                                     <i class="menu_icon fas fa-clipboard-list"></i>
@@ -1148,6 +1148,11 @@
                                             <li><a href="{{ route('report.vendor.ledger') }}"><i
                                                         class="fa-solid fa-truck"></i> Vendor Ledger</a></li>
                                         @endcan
+
+                                        @canany(['expense.ledger.view', 'vendor.ledger.view', 'customer.ledger.view', 'profit.loss.report.view', 'balance.sheet.report.view', 'trial.balance.report.view'])
+                                            <li><a href="{{ route('report.expense.ledger') }}"><i
+                                                        class="fa-solid fa-receipt"></i> Expense Ledger</a></li>
+                                        @endcanany
 
 
                                         @can('inventory.onhand.view')

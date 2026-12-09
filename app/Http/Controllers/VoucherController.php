@@ -874,7 +874,23 @@ class VoucherController extends Controller
                             $controlAccountId = $balanceService->getAccountsPayableId();
                             $rowPartyType = \App\Models\Vendor::class;
                         } elseif ($rowTypeLower == 'sales_officer') {
-                            $controlAccountId = $balanceService->getAccountsPayableId();
+                            $expenseHead = AccountHead::firstOrCreate(
+                                ['name' => 'Expense'],
+                                ['opening_balance' => 0]
+                            );
+                            $commAccount = Account::firstOrCreate(
+                                ['title' => 'Sales Officer Commission', 'head_id' => $expenseHead->id],
+                                [
+                                    'account_code'    => 'EXP-COMM',
+                                    'head_id'         => $expenseHead->id,
+                                    'title'           => 'Sales Officer Commission',
+                                    'opening_balance' => 0,
+                                    'current_balance' => 0,
+                                    'type'            => 'Debit',
+                                    'status'          => 1,
+                                ]
+                            );
+                            $controlAccountId = $commAccount->id;
                             $rowPartyType = \App\Models\SalesOfficer::class;
                         } elseif ($rowTypeLower == 'customer' || $rowTypeLower == 'walkin') {
                             $controlAccountId = $balanceService->getAccountsReceivableId();
