@@ -383,9 +383,14 @@
 
                     {{-- Last Buttons with X-Axis Gap --}}
                     <div class="d-flex align-items-center ms-auto" style="gap: 10px !important;">
-                        <button type="button" class="btn btn-success btn-sm px-3 fw-bold d-none align-items-center btnWhatsAppCustomer" style="height: 32px; border-radius: 6px; font-size: .78rem; background-color: #25D366; border-color: #25D366; color: #fff; margin-right: 8px !important;">
-                            <i class="fab fa-whatsapp me-1"></i> WhatsApp
-                        </button>
+                        <div class="btn-group d-none wpActionGroup" role="group" style="margin-right: 8px !important;">
+                            <button type="button" class="btn btn-success btn-sm px-2 fw-bold d-inline-flex align-items-center btnWhatsAppCustomer" data-mode="app" title="Open in WhatsApp Desktop App" style="height: 32px; font-size: .78rem; background-color: #25D366; border-color: #25D366; color: #fff;">
+                                <i class="fab fa-whatsapp me-1"></i> WhatsApp App
+                            </button>
+                            <button type="button" class="btn btn-success btn-sm px-2 fw-bold d-inline-flex align-items-center btnWhatsAppCustomer" data-mode="web" title="Open in WhatsApp Web" style="height: 32px; font-size: .78rem; background-color: #128C7E; border-color: #128C7E; color: #fff;">
+                                <i class="fas fa-globe me-1"></i> Web
+                            </button>
+                        </div>
                         <button type="button" class="btn btn-primary btn-sm px-3 fw-bold d-inline-flex align-items-center btnSearchTrigger" style="height: 32px; border-radius: 6px; font-size: .78rem; margin-right: 8px !important;">
                             <i class="fas fa-filter me-1"></i> Generate
                         </button>
@@ -557,9 +562,14 @@
                     {{-- 6. Centralized Reset & Print Actions With Horizontal Gap --}}
                     <div class="col-12">
                         <div class="d-flex align-items-center justify-content-center gap-2 pt-1" style="gap: 10px !important;">
-                            <button type="button" class="btn btn-success btn-sm flex-fill fw-bold d-none btnWhatsAppCustomer" style="font-size: 11px; background-color: #25D366; border-color: #25D366; color: #fff; margin-right: 8px !important;">
-                                <i class="fab fa-whatsapp me-1"></i> WhatsApp
-                            </button>
+                            <div class="btn-group flex-fill d-none wpActionGroup" role="group" style="margin-right: 8px !important;">
+                                <button type="button" class="btn btn-success btn-sm fw-bold btnWhatsAppCustomer" data-mode="app" style="font-size: 11px; background-color: #25D366; border-color: #25D366; color: #fff;">
+                                    <i class="fab fa-whatsapp me-1"></i> WP App
+                                </button>
+                                <button type="button" class="btn btn-success btn-sm fw-bold btnWhatsAppCustomer" data-mode="web" style="font-size: 11px; background-color: #128C7E; border-color: #128C7E; color: #fff;">
+                                    <i class="fas fa-globe me-1"></i> Web
+                                </button>
+                            </div>
                             <button type="button" class="btn btn-light border btn-sm flex-fill fw-bold text-secondary btnResetTrigger" style="font-size: 11px; margin-right: 8px !important;">
                                 <i class="fas fa-undo me-1"></i> Reset
                             </button>
@@ -841,26 +851,32 @@
                     $selected = $('.customerSelect:first option:selected');
                 }
                 let cid = $selected.val();
+                let $groups = $('.wpActionGroup');
                 let $btns = $('.btnWhatsAppCustomer');
                 if (cid && cid !== 'all') {
                     let mobile = $selected.attr('data-mobile') || $selected.attr('data-mobile2') || '';
                     let cname = $selected.text().trim();
                     $btns.attr('data-phone', mobile).attr('data-name', cname);
-                    $btns.removeClass('d-none').addClass('d-inline-flex');
+                    $groups.removeClass('d-none').addClass('d-inline-flex');
                 } else {
-                    $btns.removeClass('d-inline-flex').addClass('d-none');
+                    $groups.removeClass('d-inline-flex').addClass('d-none');
                 }
             }
 
             $(document).on('click', '.btnWhatsAppCustomer', function() {
                 let rawPhone = $(this).attr('data-phone') || '';
                 let cname = $(this).attr('data-name') || 'Customer';
+                let mode = $(this).attr('data-mode') || 'app';
                 let cleanPhone = formatWhatsAppNumber(rawPhone);
                 if (!cleanPhone) {
-                    alert('No mobile number is saved for "' + cname + '". Please add a mobile number to open WhatsApp Web.');
+                    alert('No mobile number is saved for "' + cname + '". Please add a mobile number to open WhatsApp.');
                     return;
                 }
-                window.open('https://web.whatsapp.com/send?phone=' + encodeURIComponent(cleanPhone), '_blank', 'noopener,noreferrer');
+                if (mode === 'web') {
+                    window.open('https://web.whatsapp.com/send?phone=' + encodeURIComponent(cleanPhone), '_blank', 'noopener,noreferrer');
+                } else {
+                    window.location.href = 'whatsapp://send?phone=' + encodeURIComponent(cleanPhone);
+                }
             });
 
             updateWhatsAppButton();
@@ -957,9 +973,14 @@
                     if (res.mode === 'single' && res.customer) {
                         let custPhone = res.customer.mobile || res.customer.mobile_2 || '';
                         wpHeaderBtn = `
-                            <button type="button" class="btn btn-success btn-sm fw-bold me-2 btnWhatsAppCustomer" data-phone="${escapeHtml(custPhone)}" data-name="${escapeHtml(res.customer.customer_name || '')}" style="background-color: #25D366; border-color: #25D366; color: #fff; border-radius: 6px;">
-                                <i class="fab fa-whatsapp me-1"></i> WhatsApp
-                            </button>
+                            <div class="btn-group me-2" role="group">
+                                <button type="button" class="btn btn-success btn-sm fw-bold btnWhatsAppCustomer" data-mode="app" data-phone="${escapeHtml(custPhone)}" data-name="${escapeHtml(res.customer.customer_name || '')}" title="Open in WhatsApp Desktop App" style="background-color: #25D366; border-color: #25D366; color: #fff;">
+                                    <i class="fab fa-whatsapp me-1"></i> WhatsApp App
+                                </button>
+                                <button type="button" class="btn btn-success btn-sm fw-bold btnWhatsAppCustomer" data-mode="web" data-phone="${escapeHtml(custPhone)}" data-name="${escapeHtml(res.customer.customer_name || '')}" title="Open in WhatsApp Web" style="background-color: #128C7E; border-color: #128C7E; color: #fff;">
+                                    <i class="fas fa-globe me-1"></i> Web
+                                </button>
+                            </div>
                         `;
                     }
 
