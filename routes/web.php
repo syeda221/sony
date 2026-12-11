@@ -617,6 +617,9 @@ Route::middleware('auth')->group(function () {
     Route::get('/report/product-variants/{productId}', [ReportingController::class, 'getProductVariants'])->middleware('permission:item.stock.report.view')->name('report.product_variants');
     Route::get('/report/item-stock-history/{productId}', [ReportingController::class, 'fetchProductHistory'])->middleware('permission:item.stock.report.view')->name('report.item_stock.history');
 
+    Route::get('/report/stock-ledger', [ReportingController::class, 'stock_ledger_report'])->middleware('permission:item.stock.report.view')->name('report.stock_ledger');
+    Route::post('/report/stock-ledger-fetch', [ReportingController::class, 'fetchStockLedger'])->middleware('permission:item.stock.report.view')->name('report.stock_ledger.fetch');
+
     Route::get('/report/inventory-demand', [ReportingController::class, 'inventory_demand_report'])->name('report.inventory_demand');
     Route::post('/report/inventory-demand/fetch', [ReportingController::class, 'fetchInventoryDemand'])->name('report.inventory_demand.fetch');
 

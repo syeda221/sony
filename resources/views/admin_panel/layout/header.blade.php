@@ -378,6 +378,7 @@
                             <div class="submenu">
                                 <ul class="submenu-item">
                                     <li class="nav-item"><a class="nav-link" href="{{ route('report.item_stock') }}"><i class="fa-solid fa-boxes-stacked mr-2"></i><span>Item Stock</span></a></li>
+                                    <li class="nav-item"><a class="nav-link" href="{{ route('report.stock_ledger') }}"><i class="fa-solid fa-right-left mr-2"></i><span>Item Stock Ledger</span></a></li>
                                     <li class="nav-item"><a class="nav-link" href="{{ route('report.inventory_demand') }}"><i class="fa-solid fa-list-check mr-2"></i><span>Inventory Demand</span></a></li>
                                     <li class="nav-item"><a class="nav-link" href="{{ route('report.purchase') }}"><i class="fa-solid fa-cart-shopping mr-2"></i><span>Purchase Report</span></a></li>
                                     <li class="nav-item"><a class="nav-link" href="{{ route('report.sale') }}"><i class="fa-solid fa-file-invoice-dollar mr-2"></i><span>Sale Report</span></a></li>

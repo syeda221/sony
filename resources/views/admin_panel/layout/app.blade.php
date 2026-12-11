@@ -1126,6 +1126,8 @@
                                         @can('item.stock.report.view')
                                             <li><a href="{{ route('report.item_stock') }}"><i class="fa-solid fa-boxes-stacked"></i>
                                                     Item Stock Report</a></li>
+                                            <li><a href="{{ route('report.stock_ledger') }}"><i class="fa-solid fa-right-left text-primary"></i>
+                                                    Item Stock Ledger (In/Out)</a></li>
                                             <li><a href="{{ route('report.inventory_demand') }}"><i class="fa-solid fa-list-check text-primary"></i>
                                                     Inventory Demand Report</a></li>
                                         @endcan

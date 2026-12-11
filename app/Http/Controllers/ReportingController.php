@@ -1913,6 +1913,364 @@ class ReportingController extends Controller
         }
     }
 
+    // ═══════════════════════════════════════════════════════════
+    // ITEM STOCK LEDGER — In/Out report with date, item, vendor,
+    // customer filters + moving-average balance
+    // ═══════════════════════════════════════════════════════════
+    public function stock_ledger_report()
+    {
+        $products = Product::orderBy('item_name')->get(['id', 'item_code', 'item_name']);
+        $vendors = \App\Models\Vendor::orderBy('name')->get(['id', 'name']);
+        $customers = \App\Models\Customer::orderBy('customer_name')->get(['id', 'customer_name']);
+
+        $minPurchase = DB::table('purchases')->min('purchase_date');
+        $minSale = DB::table('sales')->min('created_at');
+        $candidates = [];
+        if ($minPurchase) $candidates[] = substr($minPurchase, 0, 10);
+        if ($minSale) $candidates[] = substr($minSale, 0, 10);
+        $defaultStartDate = !empty($candidates) ? min($candidates) : date('Y-01-01');
+
+        return view('admin_panel.reporting.stock_ledger_report', compact('products', 'vendors', 'customers', 'defaultStartDate'));
+    }
+
+    public function fetchStockLedger(Request $request)
+    {
+        try {
+            $start = $request->start_date;          // Y-m-d or null
+            $end = $request->end_date;              // Y-m-d or null
+            $itemId = $request->item_id;            // product id or 'all'
+            $vendorId = $request->vendor_id;        // vendor id or 'all'
+            $customerId = $request->customer_id;    // customer id or 'all'
+            $movementType = $request->movement_type ?: 'all'; // all | in | out
+
+            if ($itemId === 'all' || $itemId === '') $itemId = null;
+            if ($vendorId === 'all' || $vendorId === '') $vendorId = null;
+            if ($customerId === 'all' || $customerId === '') $customerId = null;
+
+            // ── Resolve which products to show ──
+            $productsQuery = Product::query()->orderBy('item_name');
+            if ($itemId) $productsQuery->where('id', $itemId);
+            $products = $productsQuery->get(['id', 'item_code', 'item_name', 'pieces_per_box', 'purchase_price_per_piece', 'size_mode']);
+
+            $productIds = $products->pluck('id')->map(fn($v) => (int) $v)->all();
+
+            $emptySummary = ['total_in' => 0, 'total_out' => 0, 'total_records' => 0];
+            if (empty($productIds)) {
+                return response()->json(['success' => true, 'groups' => [], 'summary' => $emptySummary]);
+            }
+
+            // ── Gather movements ──
+            $movements = []; // per product id
+
+            // Purchases (IN)
+            $purchases = DB::table('purchase_items as pi')
+                ->join('purchases as p', 'p.id', '=', 'pi.purchase_id')
+                ->leftJoin('vendors as v', 'v.id', '=', 'p.vendor_id')
+                ->whereIn('p.status_purchase', ['approved', 'Returned', 'Partial'])
+                ->whereIn('pi.product_id', $productIds)
+                ->select(
+                    'pi.id', 'pi.product_id', 'pi.qty', 'pi.unit', 'pi.size_mode', 'pi.pieces_per_box',
+                    'pi.boxes_qty', 'pi.loose_qty', 'pi.price', 'pi.line_total',
+                    'p.purchase_date as txn_date', 'p.created_at as created_at', 'p.invoice_no', 'p.vendor_id',
+                    DB::raw("COALESCE(v.name, 'Unknown Vendor') as party")
+                )->get();
+
+            foreach ($purchases as $row) {
+                $product = $products->firstWhere('id', $row->product_id) ?? $products->firstWhere('id', (string) $row->product_id);
+                $qty = $this->purchasePiecesQty($row, $product);
+                if ($qty <= 0) continue;
+                $cost = ((float) ($row->line_total ?? 0)) > 0
+                    ? (float) $row->line_total
+                    : (float) ($row->price ?? 0) * $qty;
+                $date = substr((string) ($row->txn_date ?? $row->created_at ?? ''), 0, 10);
+                if (!$date) $date = date('Y-m-d');
+                $time = '';
+                if (!empty($row->created_at)) {
+                    $ts = strtotime($row->created_at);
+                    $time = $ts ? date('H:i:s', $ts) : '';
+                }
+                $movements[$row->product_id][] = [
+                    'date' => $date, 'time' => $time, 'sort_rank' => 1,
+                    'sort_id' => (int) $row->id,
+                    'type' => 'PI', 'type_label' => 'Purchase Invoice',
+                    'party' => $row->party ?: 'Unknown Vendor',
+                    'in_qty' => $qty, 'out_qty' => 0.0, 'cost' => $cost,
+                    'invoice_no' => $row->invoice_no ?? '',
+                    'party_type' => 'vendor', 'party_id' => $row->vendor_id,
+                ];
+            }
+
+            // Sales (OUT)
+            $sales = DB::table('sale_items as si')
+                ->join('sales as s', 's.id', '=', 'si.sale_id')
+                ->leftJoin('customers as c', 'c.id', '=', 's.customer_id')
+                ->whereNotIn('s.sale_status', ['draft', 'cancelled', 'quotation'])
+                ->where('si.is_manual', 0)
+                ->whereIn('si.product_id', $productIds)
+                ->select(
+                    'si.id', 'si.product_id',
+                    DB::raw('COALESCE(NULLIF(si.total_pieces, 0), si.qty, 0) as qty'),
+                    's.created_at as txn_date', 's.invoice_no', 's.customer_id',
+                    DB::raw("COALESCE(NULLIF(c.customer_name, ''), NULLIF(s.walkin_name, ''), 'WALK-IN CUSTOMER') as party")
+                )->get();
+
+            foreach ($sales as $row) {
+                $qty = (float) ($row->qty ?? 0);
+                if ($qty <= 0) continue;
+                $ts = strtotime((string) $row->txn_date);
+                $date = $ts ? date('Y-m-d', $ts) : date('Y-m-d');
+                $time = $ts ? date('H:i:s', $ts) : '';
+                $movements[$row->product_id][] = [
+                    'date' => $date, 'time' => $time, 'sort_rank' => 2,
+                    'sort_id' => (int) $row->id,
+                    'type' => 'SI', 'type_label' => 'Sale Invoice',
+                    'party' => $row->party ?: 'WALK-IN CUSTOMER',
+                    'in_qty' => 0.0, 'out_qty' => $qty, 'cost' => 0.0,
+                    'invoice_no' => $row->invoice_no ?? '',
+                    'party_type' => 'customer', 'party_id' => $row->customer_id,
+                ];
+            }
+
+            // Purchase Returns (OUT)
+            if (Schema::hasTable('purchase_returns') && Schema::hasTable('purchase_return_items')) {
+                $pReturns = DB::table('purchase_return_items as pri')
+                    ->join('purchase_returns as pr', 'pr.id', '=', 'pri.purchase_return_id')
+                    ->leftJoin('vendors as v', 'v.id', '=', 'pr.vendor_id')
+                    ->whereIn('pri.product_id', $productIds)
+                    ->select(
+                        'pri.id', 'pri.product_id', 'pri.qty', 'pr.return_date as txn_date',
+                        DB::raw('pr.return_invoice as invoice_no'), 'pr.vendor_id',
+                        DB::raw("COALESCE(v.name, 'Unknown Vendor') as party")
+                    )->get();
+                foreach ($pReturns as $row) {
+                    $qty = (float) ($row->qty ?? 0);
+                    if ($qty <= 0) continue;
+                    $ts = strtotime((string) ($row->txn_date ?? ''));
+                    $date = $ts ? date('Y-m-d', $ts) : date('Y-m-d');
+                    $movements[$row->product_id][] = [
+                        'date' => $date, 'time' => '', 'sort_rank' => 3,
+                        'sort_id' => (int) $row->id,
+                        'type' => 'PR', 'type_label' => 'Purchase Return',
+                        'party' => $row->party ?: 'Unknown Vendor',
+                        'in_qty' => 0.0, 'out_qty' => $qty, 'cost' => 0.0,
+                        'invoice_no' => $row->invoice_no ?? '',
+                        'party_type' => 'vendor', 'party_id' => $row->vendor_id,
+                    ];
+                }
+            }
+
+            // Sale Returns (IN)
+            if (Schema::hasTable('sale_returns') && Schema::hasTable('sale_return_items')) {
+                $sReturns = DB::table('sale_return_items as sri')
+                    ->join('sale_returns as sr', 'sr.id', '=', 'sri.sale_return_id')
+                    ->leftJoin('customers as c', 'c.id', '=', 'sr.customer_id')
+                    ->whereIn('sri.product_id', $productIds)
+                    ->where('sri.is_manual', 0)
+                    ->select(
+                        'sri.id', 'sri.product_id', 'sri.qty', 'sr.return_date as txn_date',
+                        DB::raw('sr.return_invoice as invoice_no'), 'sr.customer_id',
+                        DB::raw("COALESCE(NULLIF(c.customer_name, ''), 'WALK-IN CUSTOMER') as party")
+                    )->get();
+                foreach ($sReturns as $row) {
+                    $qty = (float) ($row->qty ?? 0);
+                    if ($qty <= 0) continue;
+                    $ts = strtotime((string) ($row->txn_date ?? ''));
+                    $date = $ts ? date('Y-m-d', $ts) : date('Y-m-d');
+                    $movements[$row->product_id][] = [
+                        'date' => $date, 'time' => '', 'sort_rank' => 4,
+                        'sort_id' => (int) $row->id,
+                        'type' => 'SR', 'type_label' => 'Sale Return',
+                        'party' => $row->party ?: 'WALK-IN CUSTOMER',
+                        'in_qty' => $qty, 'out_qty' => 0.0, 'cost' => 0.0,
+                        'invoice_no' => $row->invoice_no ?? '',
+                        'party_type' => 'customer', 'party_id' => $row->customer_id,
+                    ];
+                }
+            }
+
+            // ── Current on-hand per product ──
+            $stockMap = [];
+            if (Schema::hasTable('warehouse_stocks')) {
+                $stockMap = DB::table('warehouse_stocks as ws')
+                    ->join('products as p', 'p.id', '=', 'ws.product_id')
+                    ->whereIn('ws.product_id', $productIds)
+                    ->select('ws.product_id')
+                    ->selectRaw("SUM(CASE WHEN COALESCE(ws.total_pieces,0) <> 0 THEN ws.total_pieces ELSE COALESCE(ws.quantity,0) * COALESCE(NULLIF(p.pieces_per_box,0),1) END) as stock")
+                    ->groupBy('ws.product_id')
+                    ->pluck('stock', 'ws.product_id')->all();
+            }
+
+            $groups = [];
+            $grandIn = 0.0;
+            $grandOut = 0.0;
+
+            foreach ($products as $product) {
+                $pid = (int) $product->id;
+                $prodMovements = $movements[$pid] ?? $movements[(string) $pid] ?? [];
+
+                usort($prodMovements, function ($a, $b) {
+                    $ka = $a['date'] . ' ' . ($a['time'] ?: '00:00:00') . ' ' . sprintf('%03d', $a['sort_rank']) . sprintf('%08d', $a['sort_id']);
+                    $kb = $b['date'] . ' ' . ($b['time'] ?: '00:00:00') . ' ' . sprintf('%03d', $b['sort_rank']) . sprintf('%08d', $b['sort_id']);
+                    return strcmp($ka, $kb);
+                });
+
+                $currentStock = (float) ($stockMap[$pid] ?? $stockMap[(string) $pid] ?? 0);
+
+                // ── Opening balance for the requested window ──
+                $netSinceStart = 0.0;
+                foreach ($prodMovements as $m) {
+                    if ($start && $m['date'] < $start) continue;
+                    $netSinceStart += $m['in_qty'] - $m['out_qty'];
+                }
+                $opening = $currentStock - $netSinceStart;
+
+                // ── Opening average purchase cost ──
+                $qtyBefore = 0.0;
+                $amtBefore = 0.0;
+                if ($start) {
+                    foreach ($prodMovements as $m) {
+                        if ($m['date'] >= $start) break; // sorted ascending
+                        if ($m['type'] === 'PI' && $m['in_qty'] > 0) {
+                            $qtyBefore += $m['in_qty'];
+                            $amtBefore += $m['cost'];
+                        }
+                    }
+                }
+                $openingAvg = $qtyBefore > 0
+                    ? ($amtBefore / $qtyBefore)
+                    : (float) ($product->purchase_price_per_piece ?? 0);
+
+                // ── Walk the movements ──
+                $balance = $opening;
+                $avg = $openingAvg;
+                $stockValue = max(0, $opening) * $openingAvg;
+                $rows = [];
+                $totalIn = 0.0;
+                $totalOut = 0.0;
+
+                foreach ($prodMovements as $m) {
+                    if ($start && $m['date'] < $start) continue;
+                    if ($end && $m['date'] > $end) break; // sorted ascending
+
+                    $inQty = $m['in_qty'];
+                    $outQty = $m['out_qty'];
+
+                    if ($inQty > 0) {
+                        $oldBal = $balance;
+                        $oldAvg = $avg;
+                        // Unit cost of incoming items
+                        $unitCost = ($m['type'] === 'PI') ? ($m['cost'] / $inQty) : $oldAvg;
+                        // Total added value
+                        $totalCostAdded = ($m['type'] === 'PI') ? $m['cost'] : ($inQty * $oldAvg);
+
+                        if ($oldBal > 0) {
+                            $avg = (($oldBal * $oldAvg) + $totalCostAdded) / ($oldBal + $inQty);
+                        } else {
+                            // No current stock; incoming first covers shortage, rest takes incoming price
+                            $remainingAfterCoveringShortfall = max(0, $oldBal + $inQty);
+                            if ($remainingAfterCoveringShortfall > 0) $avg = $unitCost;
+                        }
+                        $balance = $oldBal + $inQty;
+                        $stockValue = max(0, $balance) * $avg;
+                    }
+                    if ($outQty > 0) {
+                        $balance -= $outQty;
+                        $stockValue -= $outQty * $avg;
+                        if ($stockValue < 0) $stockValue = 0.0;
+                    }
+
+                    $hide = ($movementType === 'in' && $inQty <= 0) || ($movementType === 'out' && $outQty <= 0);
+
+                    // Party filters restrict which rows are listed; balance still reflects full stock history
+                    if ($vendorId || $customerId) {
+                        $partyMatch = false;
+                        if ($vendorId && ($m['party_type'] ?? '') === 'vendor' && (string) ($m['party_id'] ?? '') === (string) $vendorId) $partyMatch = true;
+                        if ($customerId && ($m['party_type'] ?? '') === 'customer' && (string) ($m['party_id'] ?? '') === (string) $customerId) $partyMatch = true;
+                        if (!$partyMatch) $hide = true;
+                    }
+
+                    if (!$hide) {
+                        $totalIn += $inQty;
+                        $totalOut += $outQty;
+
+                        $rows[] = [
+                            'date' => $m['date'] ? date('d/m/Y', strtotime($m['date'])) : '-',
+                            'type' => $m['type'],
+                            'type_label' => $m['type_label'],
+                            'party' => $m['party'],
+                            'invoice_no' => $m['invoice_no'] ?? '',
+                            'in_qty' => round($inQty, 3),
+                            'out_qty' => round($outQty, 3),
+                            'balance' => round($balance, 3),
+                            'avg_price' => round($avg, 2),
+                        ];
+                    }
+                }
+
+                $closing = $balance;
+
+                if (empty($rows) && !$itemId) {
+                    $restricting = $start || $end || $vendorId || $customerId || $movementType !== 'all';
+                    if ($restricting || abs($opening) < 0.0001) {
+                        continue; // skip untouched items
+                    }
+                }
+
+                $groups[] = [
+                    'product_id' => $pid,
+                    'item_code' => $product->item_code ?? '',
+                    'item_name' => $product->item_name ?? '',
+                    'opening_qty' => round($opening, 3),
+                    'opening_avg' => round($openingAvg, 2),
+                    'closing_qty' => round($closing, 3),
+                    'total_in' => round($totalIn, 3),
+                    'total_out' => round($totalOut, 3),
+                    'rows' => $rows,
+                ];
+
+                $grandIn += $totalIn;
+                $grandOut += $totalOut;
+            }
+
+            return response()->json([
+                'success' => true,
+                'groups' => $groups,
+                'summary' => [
+                    'total_in' => round($grandIn, 3),
+                    'total_out' => round($grandOut, 3),
+                    'total_records' => collect($groups)->sum(fn($g) => count($g['rows'])),
+                ],
+            ]);
+        } catch (\Exception $e) {
+            \Illuminate\Support\Facades\Log::error('fetchStockLedger error: ' . $e->getMessage());
+            return response()->json(['success' => false, 'message' => $e->getMessage(), 'groups' => []], 500);
+        }
+    }
+
+    private function purchasePiecesQty($row, $product)
+    {
+        $ppb = (float) ($row->pieces_per_box ?? 0);
+        if ($ppb <= 0) $ppb = (float) ($product->pieces_per_box ?? 1);
+        if ($ppb <= 0) $ppb = 1.0;
+
+        $unit = strtolower(trim((string) ($row->unit ?? '')));
+        $isPiece = in_array($unit, ['pcs', 'pc', 'piece']);
+        $isCarton = in_array($unit, ['carton', 'ctn', 'box', 'bandal', 'bundal', 'bndl'])
+            || (!$isPiece && in_array($row->size_mode, ['by_cartons', 'by_bandal']));
+
+        if ($isCarton) {
+            if (((float) ($row->boxes_qty ?? 0)) > 0 || ((float) ($row->loose_qty ?? 0)) > 0) {
+                return ((float) ($row->boxes_qty ?? 0) * $ppb) + (float) ($row->loose_qty ?? 0);
+            }
+            [$b, $l] = PurchaseController::parseCartonQty($row->qty);
+            return ($b * $ppb) + $l;
+        }
+        if (in_array($unit, ['gm', 'g'])) {
+            return (float) ($row->qty ?? 0) / 1000.0;
+        }
+        return (float) ($row->qty ?? 0);
+    }
+
     public function profit_loss_report(Request $request)
     {
         $products = Product::orderBy('item_name')->get();
