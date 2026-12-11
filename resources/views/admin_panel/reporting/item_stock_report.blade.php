@@ -273,6 +273,17 @@
                 </select>
             </div>
 
+            {{-- Stock Status --}}
+            <div class="col-md-2">
+                <label class="rpt-flabel">Stock Status</label>
+                <select name="stock_status" id="stock_status" class="rpt-finput">
+                    <option value="all">-- All Stock --</option>
+                    <option value="in_stock">In Stock (Available)</option>
+                    <option value="low_stock">Low Stock</option>
+                    <option value="out_of_stock">Out of Stock</option>
+                </select>
+            </div>
+
             {{-- Buttons --}}
             <div class="col-md-4 text-end d-flex gap-2 flex-wrap">
                 <button type="button" id="btnSearch" class="btn btn-primary btn-sm flex-fill fw-bold" style="height:38px; border-radius:8px;">
@@ -562,6 +573,7 @@
 $(document).ready(function() {
 
     let currentReportData = [];
+    let allReportData = [];
 
     // Custom Tab Switcher inside Modal
     $(document).on('click', '#historyModalTabs a', function (e) {
@@ -797,6 +809,11 @@ $(document).ready(function() {
         fetchStockReport();
     });
 
+    // Stock Status filter applies instantly (no server round-trip needed)
+    $('#stock_status').on('change', function () {
+        applyStockStatusFilter();
+    });
+
     // Initial Load
     fetchStockReport();
 
@@ -821,7 +838,8 @@ $(document).ready(function() {
             },
             success: function (res) {
                 $('#loader').hide();
-                currentReportData = res.data || [];
+                allReportData = res.data || [];
+                currentReportData = allReportData;
 
                 // Update KPIs
                 $('#kpiGrandStockValue').text('Rs ' + (res.grand_total || 0).toLocaleString(undefined, {minimumFractionDigits: 2}));
@@ -841,13 +859,30 @@ $(document).ready(function() {
                 
                 $('#kpiSoldAmount').text('Rs ' + (res.total_sold_amount || 0).toLocaleString(undefined, {minimumFractionDigits: 2}));
 
-                renderTableBody(res.data, mode);
+                applyStockStatusFilter();
             },
             error: function () {
                 $('#loader').hide();
                 alert('Error loading stock report data.');
             }
         });
+    }
+
+    // Filter already-loaded rows by Stock Status (applies to table, print and export)
+    function applyStockStatusFilter() {
+        let status = ($('#stock_status').val() || 'all').toString();
+        let data = allReportData || [];
+
+        if (status === 'in_stock') {
+            data = data.filter(function (r) {
+                return r.status !== 'out_of_stock' && r.status !== 'low_stock';
+            });
+        } else if (status === 'low_stock' || status === 'out_of_stock') {
+            data = data.filter(function (r) { return r.status === status; });
+        }
+
+        currentReportData = data;
+        renderTableBody(currentReportData, $('#report_mode').val() || 'summary');
     }
 
     function renderTableHeader(mode) {
@@ -1259,6 +1294,7 @@ $(document).ready(function() {
         let productText = ($('#product_id option:selected').text() || '').trim();
         let variantVal = ($('#variant_key').val() || 'all').toString().trim();
         let variantText = ($('#variant_key option:selected').text() || '').trim();
+        let statusVal = ($('#stock_status').val() || 'all').toString().trim();
 
         let unitLabels = {
             all: 'All Units (Pcs / Kg / M²)',
@@ -1267,12 +1303,20 @@ $(document).ready(function() {
             area_m2: 'Area Units (M² / Feet)'
         };
 
+        let statusLabels = {
+            all: 'All Stock',
+            in_stock: 'In Stock (Available)',
+            low_stock: 'Low Stock',
+            out_of_stock: 'Out of Stock'
+        };
+
         return {
             category: (!categoryVal || categoryVal === 'all') ? 'All Categories' : (categoryText || 'All Categories'),
             warehouse: (!warehouseVal || warehouseVal === 'all') ? 'All Warehouses / Main Stock' : (warehouseText || 'All Warehouses'),
             unit_type: unitLabels[unitVal] || unitVal,
             product: (!productVal || productVal === 'all') ? 'All Products' : (productText || 'All Products'),
-            variant: (!variantVal || variantVal === 'all' || variantVal === '') ? 'All Variants' : (variantText || variantVal)
+            variant: (!variantVal || variantVal === 'all' || variantVal === '') ? 'All Variants' : (variantText || variantVal),
+            stock_status: statusLabels[statusVal] || statusVal
         };
     }
 
@@ -1611,6 +1655,7 @@ $(document).ready(function() {
             &nbsp;|&nbsp; Unit / Size Type: ${escHtml(filters.unit_type)}
             &nbsp;|&nbsp; Product: ${escHtml(filters.product)}
             &nbsp;|&nbsp; Variant: ${escHtml(filters.variant)}
+            &nbsp;|&nbsp; Stock Status: ${escHtml(filters.stock_status)}
         `;
 
         let printedOn = new Date().toLocaleString();
