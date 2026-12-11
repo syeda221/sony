@@ -180,7 +180,7 @@
 
     <!-- Print Button -->
     <div class="print-btn-container">
-        <button onclick="window.print()" class="btn btn-primary btn-sm shadow">
+        <button type="button" onclick="event.preventDefault(); event.stopPropagation(); window.print(); return false;" class="btn btn-primary btn-sm shadow">
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor"
                 class="bi bi-printer-fill me-2" viewBox="0 0 16 16">
                 <path

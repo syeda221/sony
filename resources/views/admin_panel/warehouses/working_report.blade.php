@@ -59,7 +59,7 @@
                     <h6 class="text-muted mb-0">Comprehensive multi-warehouse inventory levels, valuations & movements</h6>
                 </div>
                 <div class="page-btn d-flex justify-content-end col-lg-6 gap-2">
-                    <button onclick="window.print()" class="btn btn-outline-dark">
+                    <button type="button" onclick="event.preventDefault(); event.stopPropagation(); window.print(); return false;" class="btn btn-outline-dark">
                         <i class="fas fa-print me-1"></i> Print / PDF
                     </button>
                     <a href="{{ route('warehouse.index') }}" class="btn btn-outline-secondary">

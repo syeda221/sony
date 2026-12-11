@@ -59,7 +59,7 @@
                             <a href="{{ route('InwardGatepass.home') }}" class="btn btn-sm btn-outline-secondary me-2">
                                 <i class="bi bi-arrow-left"></i> Back
                             </a>
-                            <button onclick="window.print()" class="btn btn-sm btn-outline-success me-2">
+                            <button type="button" onclick="event.preventDefault(); event.stopPropagation(); window.print(); return false;" class="btn btn-sm btn-outline-success me-2">
                                 <i class="bi bi-printer"></i> Print
                             </button>
                             <a href="{{ route('InwardGatepass.pdf', $gatepass->id) }}" class="btn btn-sm btn-outline-danger">

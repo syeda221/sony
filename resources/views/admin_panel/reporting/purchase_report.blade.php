@@ -607,7 +607,9 @@
             return isNaN(d.getTime()) ? s : d.toLocaleDateString();
         }
 
-        $(document).on('click', '.btnPrintReport', function () {
+        $(document).on('click', '.btnPrintReport', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
             if (!rawRows || rawRows.length === 0) {
                 if (window.Swal) Swal.fire('No Data', 'Print karne ke liye koi purchase record nahi hai. Filter lagayen.', 'info');
                 else alert('No purchase data to print.');

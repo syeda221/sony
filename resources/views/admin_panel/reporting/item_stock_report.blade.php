@@ -1765,7 +1765,9 @@ $(document).ready(function() {
     }
 
     // Print button → ask: Serial Number (with/without) + Price (with/without)
-    $('#btnPrintReport').on('click', function () {
+    $('#btnPrintReport').on('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
         if (!currentReportData || currentReportData.length === 0) {
             if (window.Swal) Swal.fire('No Data', 'No report data to print. Apply filters and try again.', 'info');
             else alert('No report data to print.');

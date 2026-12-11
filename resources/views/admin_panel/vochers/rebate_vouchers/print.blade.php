@@ -21,7 +21,7 @@
 <div class="voucher-sheet">
     <div class="d-flex justify-content-between align-items-center mb-3 no-print">
         <a href="{{ route('vendor_rebate_vouchers.index') }}" class="btn btn-outline-secondary btn-sm">Back to Rebate History</a>
-        <button onclick="window.print()" class="btn btn-primary btn-sm">Print Voucher</button>
+        <button type="button" onclick="event.preventDefault(); event.stopPropagation(); window.print(); return false;" class="btn btn-primary btn-sm">Print Voucher</button>
     </div>
 
     <div class="voucher-header d-flex justify-content-between align-items-start">

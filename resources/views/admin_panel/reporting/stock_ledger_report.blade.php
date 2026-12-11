@@ -416,7 +416,7 @@
             $('#ledger_type').val('all');
             loadLedger();
         });
-        $(document).on('click', '.ledger-print', printLedgerReport);
+        $(document).on('click', '.ledger-print', function (e) { e.preventDefault(); e.stopPropagation(); printLedgerReport(); });
         $(document).on('click', '.ledger-csv', exportCsv);
         $(document).on('keypress', '.ledger-input', function (e) { if (e.which === 13) loadLedger(); });
 

@@ -1209,7 +1209,7 @@
                 </ul>
             </div>
 
-            <button onclick="printReceipt()" class="btn btn-primary" title="Print 80mm Thermal Receipt">
+            <button type="button" onclick="event.preventDefault(); event.stopPropagation(); printReceipt(); return false;" class="btn btn-primary" title="Print 80mm Thermal Receipt">
                 <i class="fas fa-receipt"></i> Print Receipt
             </button>
 

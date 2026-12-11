@@ -752,7 +752,9 @@
             return isNaN(d.getTime()) ? s : d.toLocaleDateString();
         }
 
-        $(document).on('click', '.btnPrintSaleReport', function () {
+        $(document).on('click', '.btnPrintSaleReport', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
             if (!currentSaleData || currentSaleData.length === 0) {
                 if (window.Swal) Swal.fire('No Data', 'Print karne ke liye koi sale record nahi hai. Filter lagayen.', 'info');
                 else alert('No sale data to print.');
