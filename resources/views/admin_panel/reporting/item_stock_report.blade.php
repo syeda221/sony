@@ -91,6 +91,71 @@
         .kpi-grid { grid-template-columns: repeat(2, 1fr) !important; }
         .mode-pills { flex-wrap: wrap; }
     }
+
+    /* ── Print Layout ── */
+    #itemStockPrintContainer { display: none; }
+
+    @page { margin: 8mm; }
+
+    @media print {
+        body.printing-item-stock * { visibility: hidden !important; }
+        body.printing-item-stock #itemStockPrintContainer,
+        body.printing-item-stock #itemStockPrintContainer * { visibility: visible !important; }
+        body.printing-item-stock #itemStockPrintContainer {
+            display: block !important;
+            position: absolute !important;
+            left: 0 !important;
+            top: 0 !important;
+            width: 100% !important;
+            background: #fff !important;
+            color: #000 !important;
+            padding: 10px !important;
+            z-index: 99999 !important;
+        }
+
+        #itemStockPrintContainer { color: #000; font-size: 11px; }
+
+        /* Print Header */
+        #itemStockPrintContainer .print-header { text-align: center; margin-bottom: 12px; border-bottom: 2px solid #000; padding-bottom: 8px; }
+        #itemStockPrintContainer .print-header h1 { font-size: 17px; margin: 0 0 3px; text-transform: uppercase; letter-spacing: .5px; }
+        #itemStockPrintContainer .print-header h2 { font-size: 12.5px; margin: 0 0 4px; }
+        #itemStockPrintContainer .print-meta { font-size: 10.5px; color: #444; margin-top: 3px; }
+        #itemStockPrintContainer .print-filters { font-size: 10.5px; margin-top: 5px; text-align: left; }
+
+        /* Print Tables */
+        #itemStockPrintContainer table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 9.5px; }
+        #itemStockPrintContainer th,
+        #itemStockPrintContainer td { border: 1px solid #777; padding: 3.5px 5px; vertical-align: top; word-break: break-word; }
+        #itemStockPrintContainer th {
+            background: #e9ecef !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+            text-transform: uppercase;
+            font-size: 9px;
+            letter-spacing: .3px;
+            text-align: left;
+        }
+        #itemStockPrintContainer td.text-end,
+        #itemStockPrintContainer th.text-end { text-align: right; }
+        #itemStockPrintContainer td.text-center,
+        #itemStockPrintContainer th.text-center { text-align: center; }
+        #itemStockPrintContainer tfoot td {
+            font-weight: bold;
+            background: #f3f4f6 !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+        }
+        #itemStockPrintContainer tr { page-break-inside: avoid; }
+
+        /* Serial Number Section */
+        #itemStockPrintContainer .serial-section { margin-top: 16px; }
+        #itemStockPrintContainer .serial-section > h3 { font-size: 12px; margin: 10px 0 4px; border-bottom: 1px solid #999; padding-bottom: 3px; }
+        #itemStockPrintContainer .serial-group { margin-bottom: 12px; }
+        #itemStockPrintContainer .serial-group h4 { font-size: 10.5px; margin: 8px 0 3px; }
+        #itemStockPrintContainer .serial-group h4 code { font-size: 10px; border: 1px solid #ccc; padding: 1px 4px; border-radius: 3px; }
+        #itemStockPrintContainer .serial-empty { font-size: 10px; color: #555; margin: 4px 0; }
+        #itemStockPrintContainer .print-no-data { text-align: center; padding: 30px; color: #555; }
+    }
 </style>
 
 <div class="rpt-page">
@@ -209,12 +274,15 @@
             </div>
 
             {{-- Buttons --}}
-            <div class="col-md-2 text-end d-flex gap-2">
+            <div class="col-md-4 text-end d-flex gap-2 flex-wrap">
                 <button type="button" id="btnSearch" class="btn btn-primary btn-sm flex-fill fw-bold" style="height:38px; border-radius:8px;">
                     <i class="fas fa-search me-1"></i> Apply Filter
                 </button>
                 <button type="button" id="btnExportCsv" class="btn btn-outline-secondary btn-sm fw-bold" style="height:38px; border-radius:8px;">
                     <i class="fas fa-file-excel me-1"></i> Export
+                </button>
+                <button type="button" id="btnPrintReport" class="btn btn-outline-dark btn-sm fw-bold" style="height:38px; border-radius:8px;" title="Print currently filtered stock report">
+                    <i class="fas fa-print me-1"></i> Print
                 </button>
             </div>
         </form>
@@ -248,6 +316,9 @@
 
 </div>
 </div>
+
+{{-- Hidden printable copy of the currently filtered report (rendered on Print) --}}
+<div id="itemStockPrintContainer" class="item-stock-print-only"></div>
 
 {{-- ══════════════════════════════════════════════════════════════
      PRODUCT MOVEMENT & STOCK AUDIT HISTORY MODAL
@@ -1147,6 +1218,498 @@ $(document).ready(function() {
                 alert('Error loading history details.');
             }
         });
+    });
+
+    // ═════════════════════════════════════════════════════════════
+    // PRINT REPORT  (With Serial Number / Without Serial Number)
+    // Prints exactly the currently filtered report data.
+    // ═════════════════════════════════════════════════════════════
+    function escHtml(str) {
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function stripTags(str) {
+        let tmp = document.createElement('div');
+        tmp.innerHTML = String(str == null ? '' : str);
+        return tmp.textContent || tmp.innerText || '';
+    }
+
+    function fmtMoney(v) {
+        let n = parseFloat(v) || 0;
+        return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function fmtNum(v) {
+        let n = parseFloat(v) || 0;
+        return n.toLocaleString();
+    }
+
+    function getPrintFilters() {
+        let categoryVal = $('#category_id').val();
+        let categoryText = ($('#category_id option:selected').text() || '').trim();
+        let warehouseVal = $('#warehouse_id').val();
+        let warehouseText = ($('#warehouse_id option:selected').text() || '').trim();
+        let unitVal = $('#unit_type').val() || 'all';
+        let productVal = $('#product_id').val();
+        let productText = ($('#product_id option:selected').text() || '').trim();
+        let variantVal = ($('#variant_key').val() || 'all').toString().trim();
+        let variantText = ($('#variant_key option:selected').text() || '').trim();
+
+        let unitLabels = {
+            all: 'All Units (Pcs / Kg / M²)',
+            cartons_pcs: 'Pieces & Cartons',
+            weight_kg: 'Weight Units (Kg / Gm)',
+            area_m2: 'Area Units (M² / Feet)'
+        };
+
+        return {
+            category: (!categoryVal || categoryVal === 'all') ? 'All Categories' : (categoryText || 'All Categories'),
+            warehouse: (!warehouseVal || warehouseVal === 'all') ? 'All Warehouses / Main Stock' : (warehouseText || 'All Warehouses'),
+            unit_type: unitLabels[unitVal] || unitVal,
+            product: (!productVal || productVal === 'all') ? 'All Products' : (productText || 'All Products'),
+            variant: (!variantVal || variantVal === 'all' || variantVal === '') ? 'All Variants' : (variantText || variantVal)
+        };
+    }
+
+    // ── Summary Mode Printable Table ──
+    function renderPrintSummaryTable(data, withPrices) {
+        let totalValue = 0;
+        let totalRebate = 0;
+        let bodyHtml = '';
+
+        $.each(data, function (i, row) {
+            let stockVal = parseFloat(row.stock_value) || 0;
+            let rebVal = parseFloat(row.rebate_amount) || 0;
+            totalValue += stockVal;
+            totalRebate += rebVal;
+
+            let statusLabel = 'Healthy';
+            if (row.status === 'out_of_stock') statusLabel = 'Out of Stock';
+            else if (row.status === 'low_stock') statusLabel = 'Low Stock';
+
+            let priceCells = '';
+            if (withPrices) {
+                priceCells = `
+                    <td class="text-end">Rs ${fmtMoney(row.average_price)}</td>
+                    <td class="text-end">${rebVal > 0 ? '-Rs ' + fmtMoney(rebVal) : '—'}</td>
+                    <td class="text-end">Rs ${fmtMoney(stockVal)}</td>`;
+            }
+
+            bodyHtml += `
+                <tr>
+                    <td class="text-center">${i + 1}</td>
+                    <td>${escHtml(row.item_code || '')}</td>
+                    <td>${escHtml(row.item_name || '')}</td>
+                    <td>${escHtml(row.category_name || '')}</td>
+                    <td class="text-center">${escHtml(row.unit_name || '')}</td>
+                    <td class="text-center">${escHtml(row.formatted_stock || '')}</td>
+                    <td class="text-center">${escHtml(stripTags(row.carton_display || '—'))}</td>
+                    ${priceCells}
+                    <td class="text-center">${escHtml(statusLabel)}</td>
+                </tr>`;
+        });
+
+        let rebateCell = totalRebate > 0
+            ? `<span>-Rs ${fmtMoney(totalRebate)}</span>`
+            : `<span>Rs 0.00</span>`;
+
+        let priceHead = withPrices ? `
+                        <th style="width:75px;" class="text-end">Avg Cost (Rs)</th>
+                        <th style="width:80px;" class="text-end">Rebate (Less)</th>
+                        <th style="width:90px;" class="text-end">Stock Value (Rs)</th>` : '';
+
+        let priceFoot = withPrices ? `
+                <tfoot>
+                    <tr>
+                        <td colspan="8" class="text-end">Grand Stock Valuation Total:</td>
+                        <td class="text-end">${rebateCell}</td>
+                        <td class="text-end"><span>Rs ${fmtMoney(totalValue)}</span></td>
+                        <td></td>
+                    </tr>
+                </tfoot>` : '';
+
+        return `
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width:26px;">#</th>
+                        <th style="width:80px;">Item Code</th>
+                        <th>Item / Variant Name</th>
+                        <th>Category</th>
+                        <th style="width:60px;" class="text-center">Unit Type</th>
+                        <th style="width:90px;" class="text-center">Stock Balance</th>
+                        <th style="width:95px;" class="text-center">Cartons / Loose</th>
+                        ${priceHead}
+                        <th style="width:70px;" class="text-center">Status</th>
+                    </tr>
+                </thead>
+                <tbody>${bodyHtml}</tbody>
+                ${priceFoot}
+            </table>`;
+    }
+
+    // ── Detailed Movement Ledger Printable Table ──
+    function renderPrintLedgerTable(data, withPrices) {
+        let totalValue = 0;
+        let totalRebate = 0;
+        let bodyHtml = '';
+
+        $.each(data, function (i, row) {
+            let stockVal = parseFloat(row.stock_value) || 0;
+            let rebVal = parseFloat(row.rebate_amount) || 0;
+            totalValue += stockVal;
+            totalRebate += rebVal;
+
+            let adjVal = parseFloat(row.adjustments) || 0;
+            let adjTxt = adjVal > 0 ? '+' + fmtNum(adjVal) : (adjVal < 0 ? fmtNum(adjVal) : '—');
+
+            let purchasedVal = parseFloat(row.purchased) || 0;
+            let soldVal = parseFloat(row.sold) || 0;
+            let returnedVal = parseFloat(row.returned_qty) || 0;
+            let purchReturnedVal = parseFloat(row.purch_returned_qty) || 0;
+
+            let purchasedTxt = purchasedVal !== 0 ? '+' + fmtNum(purchasedVal) : fmtNum(0);
+            let soldTxt = soldVal !== 0 ? '-' + fmtNum(soldVal) : fmtNum(0);
+            let returnedTxt = returnedVal !== 0 ? '+' + fmtNum(returnedVal) : fmtNum(0);
+            let purchReturnedTxt = purchReturnedVal !== 0 ? '-' + fmtNum(purchReturnedVal) : fmtNum(0);
+
+            let priceCells = '';
+            if (withPrices) {
+                priceCells = `
+                    <td class="text-end">${rebVal > 0 ? '-Rs ' + fmtMoney(rebVal) : '—'}</td>
+                    <td class="text-end">Rs ${fmtMoney(stockVal)}</td>`;
+            }
+
+            bodyHtml += `
+                <tr>
+                    <td class="text-center">${i + 1}</td>
+                    <td>${escHtml(row.item_code || '')}</td>
+                    <td>${escHtml(row.item_name || '')}</td>
+                    <td class="text-end">${fmtNum(row.initial_stock)}</td>
+                    <td class="text-end">${purchasedTxt}</td>
+                    <td class="text-end">${soldTxt}</td>
+                    <td class="text-end">${returnedTxt}</td>
+                    <td class="text-end">${purchReturnedTxt}</td>
+                    <td class="text-center">${adjTxt}</td>
+                    <td class="text-end">${escHtml(row.formatted_stock || fmtNum(row.balance))}</td>
+                    ${priceCells}
+                </tr>`;
+        });
+
+        let rebateCell = totalRebate > 0
+            ? `<span>-Rs ${fmtMoney(totalRebate)}</span>`
+            : `<span>Rs 0.00</span>`;
+
+        let priceHead = withPrices ? `
+                        <th class="text-end">Rebate (Less)</th>
+                        <th class="text-end">Stock Value (Rs)</th>` : '';
+
+        let priceFoot = withPrices ? `
+                <tfoot>
+                    <tr>
+                        <td colspan="10" class="text-end">Grand Stock Valuation Total:</td>
+                        <td class="text-end">${rebateCell}</td>
+                        <td class="text-end"><span>Rs ${fmtMoney(totalValue)}</span></td>
+                    </tr>
+                </tfoot>` : '';
+
+        return `
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width:24px;">#</th>
+                        <th style="width:70px;">Item Code</th>
+                        <th>Item / Variant Name</th>
+                        <th class="text-end">Opening</th>
+                        <th class="text-end">Purchased (+)</th>
+                        <th class="text-end">Sold (-)</th>
+                        <th class="text-end">Sale Return (+)</th>
+                        <th class="text-end">Purch Return (-)</th>
+                        <th class="text-center">Adjustments (+/-)</th>
+                        <th class="text-end">Closing Stock</th>
+                        ${priceHead}
+                    </tr>
+                </thead>
+                <tbody>${bodyHtml}</tbody>
+                ${priceFoot}
+            </table>`;
+    }
+
+    // ── Serial Numbers Filtering (matches current warehouse / variant filters) ──
+    function filterSerialsForPrint(serials, warehouseName, variantKey) {
+        let list = (serials || []).filter(function (s) {
+            return String(s.status || '').toLowerCase() === 'available';
+        });
+
+        if (warehouseName) {
+            list = list.filter(function (s) {
+                return String(s.warehouse_name || 'Main Stock').trim() === warehouseName;
+            });
+        }
+
+        if (variantKey && variantKey !== 'all' && variantKey !== '') {
+            let vk = variantKey.trim();
+            let vkNoSpace = vk.replace(/\s+/g, '');
+            let vkName = vk.split('|')[0].trim();
+            list = list.filter(function (s) {
+                let sv = String(s.variant_key || '').trim();
+                let svNoSpace = sv.replace(/\s+/g, '');
+                let svName = sv.split('|')[0].trim();
+                return sv === vk || svNoSpace === vkNoSpace || sv === vkName || svName === vkName;
+            });
+        }
+
+        return list;
+    }
+
+    // Fetch available serial numbers per listed product (honoring current filters)
+    async function collectSerialsForPrint(rows) {
+        let productIds = [];
+        $.each(rows, function (i, row) {
+            if (row.id && productIds.indexOf(row.id) === -1) productIds.push(row.id);
+        });
+
+        let warehouseId = $('#warehouse_id').val();
+        let warehouseName = '';
+        if (warehouseId && warehouseId !== 'all') {
+            warehouseName = ($('#warehouse_id option:selected').text() || '').trim();
+        }
+        let variantKey = ($('#variant_key').val() || 'all').toString().trim();
+
+        let serialsMap = {};
+
+        await Promise.all(productIds.map(async function (productId) {
+            try {
+                let res = await $.ajax({
+                    url: "/report/item-stock-history/" + productId,
+                    type: "GET"
+                });
+                let serials = (res && res.success && res.serials) ? res.serials : [];
+                serialsMap[productId] = filterSerialsForPrint(serials, warehouseName, variantKey);
+            } catch (e) {
+                console.error('Serial fetch failed for product ' + productId, e);
+                serialsMap[productId] = [];
+            }
+        }));
+
+        return serialsMap;
+    }
+
+    // ── Serial Numbers Appendix (printed when "With Serial Number" is chosen) ──
+    function renderSerialPrintSection(rows, serialsMap, withPrices) {
+        let groups = [];
+        let seen = {};
+
+        $.each(rows, function (i, row) {
+            let pid = row.id;
+            if (!pid || seen[pid]) return;
+            seen[pid] = true;
+            groups.push(row);
+        });
+
+        let html = `<div class="serial-section"><h3><i class="fas fa-barcode"></i> Serial Number Listing (Available / In-Stock)</h3>`;
+        let totalSerials = 0;
+
+        $.each(groups, function (g, row) {
+            let serials = serialsMap[row.id] || [];
+            totalSerials += serials.length;
+
+            html += `
+                <div class="serial-group">
+                    <h4><code>${escHtml(row.item_code || '')}</code> ${escHtml(row.item_name || '')}
+                        <span style="font-weight:normal; color:#555;">— Serials: ${serials.length.toLocaleString()}</span>
+                    </h4>`;
+
+            if (serials.length > 0) {
+                let sBody = '';
+                $.each(serials, function (i, s) {
+                    let costCell = withPrices
+                        ? `<td class="text-end">Rs ${fmtMoney(s.cost_price)}</td>`
+                        : '';
+                    sBody += `
+                        <tr>
+                            <td class="text-center">${i + 1}</td>
+                            <td><strong>${escHtml(s.serial_number || '-')}</strong></td>
+                            <td>${escHtml(s.variant_key && s.variant_key !== '-' ? s.variant_key : '-')}</td>
+                            <td>${escHtml(s.batch_no || '-')}</td>
+                            <td>${escHtml(s.warehouse_name || 'Main Stock')}</td>
+                            <td>${escHtml(s.expiry_date || '-')}</td>
+                            ${costCell}
+                        </tr>`;
+                });
+
+                let costHead = withPrices ? `<th class="text-end">Cost Price (Rs)</th>` : '';
+
+                html += `
+                    <table>
+                        <thead>
+                            <tr>
+                                <th style="width:30px;" class="text-center">#</th>
+                                <th>Serial Number</th>
+                                <th>Variant</th>
+                                <th>Batch No</th>
+                                <th>Warehouse</th>
+                                <th>Expiry Date</th>
+                                ${costHead}
+                            </tr>
+                        </thead>
+                        <tbody>${sBody}</tbody>
+                    </table>`;
+            } else {
+                html += `<p class="serial-empty">No available serial number in stock for this item (with currently applied filters).</p>`;
+            }
+
+            html += `</div>`;
+        });
+
+        if (groups.length === 0) {
+            html += `<p class="serial-empty">No items to print.</p>`;
+        } else if (totalSerials === 0) {
+            html += `<p class="serial-empty" style="margin-top:6px;"><em>No available serial numbers found for the listed items with currently applied filters.</em></p>`;
+        }
+
+        html += `</div>`;
+        return html;
+    }
+
+    async function printItemStockReport(withSerials, withPrices) {
+        let data = currentReportData || [];
+        if (data.length === 0) {
+            if (window.Swal) Swal.fire('No Data', 'No report data to print for the selected filters.', 'info');
+            else alert('No report data to print.');
+            return;
+        }
+
+        let mode = $('#report_mode').val() || 'summary';
+        let filters = getPrintFilters();
+        let modeLabel = mode === 'ledger' ? 'Detailed Movement Ledger' : 'Valuation & Stock Summary';
+        let printTypeLabel = withSerials ? 'With Serial Number' : 'Without Serial Number';
+        let priceTypeLabel = withPrices ? 'With Price' : 'Without Price';
+        let appName = @json(config('app.name', 'Innotech'));
+
+        // Build main printable table
+        let mainTable = (mode === 'ledger')
+            ? renderPrintLedgerTable(data, withPrices)
+            : renderPrintSummaryTable(data, withPrices);
+
+        // Optional serial number listing
+        let serialSection = '';
+        if (withSerials) {
+            let serialsMap = await collectSerialsForPrint(data);
+            serialSection = renderSerialPrintSection(data, serialsMap, withPrices);
+        }
+
+        let filtersHtml = `
+            <strong>Filters:</strong>
+            Category: ${escHtml(filters.category)}
+            &nbsp;|&nbsp; Warehouse: ${escHtml(filters.warehouse)}
+            &nbsp;|&nbsp; Unit / Size Type: ${escHtml(filters.unit_type)}
+            &nbsp;|&nbsp; Product: ${escHtml(filters.product)}
+            &nbsp;|&nbsp; Variant: ${escHtml(filters.variant)}
+        `;
+
+        let printedOn = new Date().toLocaleString();
+
+        let html = `
+            <div class="print-header">
+                <h1>${escHtml(appName)} — Item Stock Report</h1>
+                <h2>${escHtml(modeLabel)} — Print ${escHtml(printTypeLabel)} / ${escHtml(priceTypeLabel)}</h2>
+                <div class="print-meta"><strong>Printed:</strong> ${escHtml(printedOn)} &nbsp;|&nbsp; <strong>Total Items:</strong> ${data.length.toLocaleString()}</div>
+                <div class="print-filters">${filtersHtml}</div>
+            </div>
+            <section class="print-main">${mainTable}</section>
+            ${serialSection}
+        `;
+
+        let $pc = $('#itemStockPrintContainer');
+        if ($pc.length === 0) {
+            $pc = $('<div id="itemStockPrintContainer"></div>').appendTo('body');
+        }
+        $pc.html(html);
+        $('body').addClass('printing-item-stock');
+
+        let afterPrint = function () {
+            $('body').removeClass('printing-item-stock');
+            $pc.html('');
+            window.removeEventListener('afterprint', afterPrint);
+        };
+        window.addEventListener('afterprint', afterPrint);
+
+        // Give the browser a moment to lay out, then print
+        window.setTimeout(function () { window.print(); }, 50);
+    }
+
+    // Print button → ask: Serial Number (with/without) + Price (with/without)
+    $('#btnPrintReport').on('click', function () {
+        if (!currentReportData || currentReportData.length === 0) {
+            if (window.Swal) Swal.fire('No Data', 'No report data to print. Apply filters and try again.', 'info');
+            else alert('No report data to print.');
+            return;
+        }
+
+        if (window.Swal) {
+            Swal.fire({
+                title: 'Print Stock Report',
+                html: `
+                    <div style="text-align:left; font-size:13.5px; margin-top:6px;">
+                        <div style="font-weight:700; color:#334155; margin-bottom:6px;">
+                            <i class="fas fa-barcode" style="color:#4f46e5;"></i> Serial Number
+                        </div>
+                        <label style="display:flex; align-items:center; gap:8px; padding:7px 10px; border:1px solid #e2e8f0; border-radius:8px; margin-bottom:6px; cursor:pointer;">
+                            <input type="radio" name="printSerialOption" value="with" checked style="margin:0; accent-color:#4f46e5;">
+                            <span>With Serial Number</span>
+                        </label>
+                        <label style="display:flex; align-items:center; gap:8px; padding:7px 10px; border:1px solid #e2e8f0; border-radius:8px; margin-bottom:12px; cursor:pointer;">
+                            <input type="radio" name="printSerialOption" value="without" style="margin:0; accent-color:#4f46e5;">
+                            <span>Without Serial Number</span>
+                        </label>
+
+                        <div style="font-weight:700; color:#334155; margin-bottom:6px;">
+                            <i class="fas fa-money-bill-wave" style="color:#059669;"></i> Price
+                        </div>
+                        <label style="display:flex; align-items:center; gap:8px; padding:7px 10px; border:1px solid #e2e8f0; border-radius:8px; margin-bottom:6px; cursor:pointer;">
+                            <input type="radio" name="printPriceOption" value="with" checked style="margin:0; accent-color:#059669;">
+                            <span>With Price</span>
+                        </label>
+                        <label style="display:flex; align-items:center; gap:8px; padding:7px 10px; border:1px solid #e2e8f0; border-radius:8px; cursor:pointer;">
+                            <input type="radio" name="printPriceOption" value="without" style="margin:0; accent-color:#059669;">
+                            <span>Without Price</span>
+                        </label>
+                    </div>`,
+                showCancelButton: true,
+                confirmButtonText: '<i class="fas fa-print me-1"></i> Print',
+                cancelButtonText: 'Cancel',
+                confirmButtonColor: '#4f46e5',
+                focusConfirm: false,
+                preConfirm: function () {
+                    let serialEl = document.querySelector('input[name="printSerialOption"]:checked');
+                    let priceEl = document.querySelector('input[name="printPriceOption"]:checked');
+                    return {
+                        withSerials: (serialEl && serialEl.value === 'with'),
+                        withPrices: !priceEl || priceEl.value === 'with'
+                    };
+                }
+            }).then(async function (result) {
+                try {
+                    if (result.isConfirmed && result.value) {
+                        await printItemStockReport(result.value.withSerials, result.value.withPrices);
+                    }
+                } catch (err) {
+                    console.error(err);
+                    Swal.fire('Print Error', 'Could not prepare printable report. Please try again.', 'error');
+                }
+            });
+        } else {
+            // Fallback if SweetAlert2 isn't available
+            let withSerials = confirm('Print WITH serial number?\\n\\nOK = With Serial Number, Cancel = Without Serial Number');
+            let withPrices = confirm('Print WITH price?\\n\\nOK = With Price, Cancel = Without Price');
+            printItemStockReport(withSerials, withPrices);
+        }
     });
 
     // Export CSV

@@ -52,7 +52,96 @@ class ReportingController extends Controller
             ->orderBy('products.item_name')
             ->get();
 
+        // Map warehouse names per product
         $warehouses = Warehouse::orderBy('warehouse_name')->get();
+        $warehouseMap = $warehouses->pluck('warehouse_name', 'id');
+
+        $wsRows = DB::table('warehouse_stocks as ws')
+            ->join('warehouses as w', 'w.id', '=', 'ws.warehouse_id')
+            ->join('products as p', 'p.id', '=', 'ws.product_id')
+            ->when($warehouseId && $warehouseId !== 'all', function ($q) use ($warehouseId) {
+                $q->where('ws.warehouse_id', $warehouseId);
+            })
+            ->select(
+                'ws.product_id',
+                'w.warehouse_name',
+                DB::raw('COALESCE(CASE WHEN COALESCE(ws.total_pieces, 0) != 0 THEN ws.total_pieces ELSE COALESCE(ws.quantity, 0) * COALESCE(NULLIF(p.pieces_per_box, 0), 1) END, 0) as wh_qty')
+            )
+            ->get()
+            ->groupBy('product_id');
+
+        // Latest approved/posted/partial purchase item per product for scheme discount valuation
+        $latestPurchaseItems = DB::table('purchase_items as pi')
+            ->join('purchases as pur', 'pur.id', '=', 'pi.purchase_id')
+            ->whereNull('pur.deleted_at')
+            ->whereIn('pur.status_purchase', ['approved', 'posted', 'Partial', 'Returned'])
+            ->when($warehouseId && $warehouseId !== 'all', function ($q) use ($warehouseId) {
+                $q->where('pur.warehouse_id', $warehouseId);
+            })
+            ->orderByDesc('pi.id')
+            ->select(
+                'pi.product_id',
+                'pi.qty',
+                'pi.boxes_qty',
+                'pi.loose_qty',
+                'pi.pieces_per_box',
+                'pi.unit',
+                'pi.scheme_percent',
+                'pi.scheme_discount',
+                'pi.line_total'
+            )
+            ->get()
+            ->unique('product_id')
+            ->keyBy('product_id');
+
+        foreach ($rows as $r) {
+            // Warehouse display
+            if ($warehouseId && $warehouseId !== 'all') {
+                $r->warehouse_name = $warehouseMap->get((int) $warehouseId, '-');
+            } else {
+                $pWs = $wsRows->get($r->id, collect());
+                $inStockWh = $pWs->filter(fn($w) => (float) $w->wh_qty > 0)->pluck('warehouse_name')->unique()->values();
+                if ($inStockWh->isNotEmpty()) {
+                    $r->warehouse_name = $inStockWh->implode(', ');
+                } else {
+                    $anyWh = $pWs->pluck('warehouse_name')->unique()->values();
+                    $r->warehouse_name = $anyWh->isNotEmpty() ? $anyWh->implode(', ') : '-';
+                }
+            }
+
+            // Stock Value condition:
+            // If scheme discount exists on latest purchase, use after-scheme-discount unit value;
+            // otherwise keep standard product purchase_price.
+            $unitCost = (float) ($r->purchase_price ?? 0);
+            $r->has_scheme_discount = false;
+
+            $pi = $latestPurchaseItems->get($r->id);
+            if ($pi && ((float) ($pi->scheme_discount ?? 0) > 0 || (float) ($pi->scheme_percent ?? 0) > 0)) {
+                $ppb = (float) ($pi->pieces_per_box ?? 1);
+                if ($ppb <= 0) {
+                    $ppb = 1;
+                }
+                $uLower = strtolower(trim((string) ($pi->unit ?? '')));
+                $boxes = (float) ($pi->boxes_qty ?? 0);
+                $loose = (float) ($pi->loose_qty ?? 0);
+
+                if (($boxes > 0 || $loose > 0) && $ppb > 1) {
+                    $purchasedPieces = ($boxes * $ppb) + $loose;
+                } elseif (in_array($uLower, ['carton', 'box', 'pack', 'packs', 'boxes', 'cartons']) && $ppb > 1) {
+                    $purchasedPieces = (float) ($pi->qty ?? 0) * $ppb;
+                } else {
+                    $purchasedPieces = (float) ($pi->qty ?? 0);
+                }
+
+                if ($purchasedPieces > 0) {
+                    $unitCost = round((float) $pi->line_total / $purchasedPieces, 4);
+                    $r->has_scheme_discount = true;
+                }
+            }
+
+            $r->effective_unit_cost = $unitCost;
+            $r->stock_value = round(max(0, (float) $r->onhand_qty) * $unitCost, 2);
+        }
 
         return view('admin_panel.reporting.onhand', compact('rows', 'warehouses', 'warehouseId'));
     }
