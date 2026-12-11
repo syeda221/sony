@@ -232,6 +232,9 @@
                     <button type="button" class="btn btn-outline-danger btn-sm px-3 fw-bold d-inline-flex align-items-center btnExportCsvTrigger" style="height: 34px; border-radius: 6px; font-size: .80rem;">
                         <i class="fas fa-file-csv me-1"></i> CSV
                     </button>
+                    <button type="button" class="btn btn-outline-dark btn-sm px-3 fw-bold d-inline-flex align-items-center btnPrintSaleReport" style="height: 34px; border-radius: 6px; font-size: .80rem;">
+                        <i class="fas fa-print me-1"></i> Print
+                    </button>
                 </div>
             </form>
         </div>
@@ -297,14 +300,19 @@
                         <label class="form-label mb-1 fw-bold text-secondary" style="font-size: 11px;">Search</label>
                         <input type="text" class="form-control form-control-sm searchProductInput" placeholder="Search Product / Invoice / Customer…" style="font-size: 11px;">
                     </div>
-                    <div class="col-6">
+                    <div class="col-4">
                         <button type="button" class="btn btn-primary w-100 py-1.5 fw-bold rounded-2 shadow-sm btnSearchTrigger" style="font-size: 12px;">
                             <i class="fas fa-filter me-1"></i> Filter
                         </button>
                     </div>
-                    <div class="col-6">
+                    <div class="col-4">
                         <button type="button" class="btn btn-outline-danger w-100 py-1.5 btn-sm fw-bold btnExportCsvTrigger" style="font-size: 12px;">
                             <i class="fas fa-file-csv me-1"></i> CSV
+                        </button>
+                    </div>
+                    <div class="col-4">
+                        <button type="button" class="btn btn-outline-dark w-100 py-1.5 btn-sm fw-bold btnPrintSaleReport" style="font-size: 12px;">
+                            <i class="fas fa-print me-1"></i> Print
                         </button>
                     </div>
                 </div>
@@ -463,6 +471,16 @@
 
         let currentExpenses = 0;
         let currentCogs = 0;
+        let currentSaleData = [];
+
+        @php
+            $saleShopName = \App\Models\Setting::get('company_name', config('app.name', 'Innotech'));
+            $saleShopAddress = \App\Models\Setting::get('company_address', '');
+            $saleShopPhone = \App\Models\Setting::get('company_phone', '');
+        @endphp
+        let saleShopName = @json($saleShopName);
+        let saleShopAddress = @json($saleShopAddress);
+        let saleShopPhone = @json($saleShopPhone);
 
         // Sync Filter Inputs between Desktop & Mobile
         $('.startDateInput').on('change', function() { $('.startDateInput').val($(this).val()); });
@@ -499,6 +517,7 @@
                     $(".sale-table-wrap").show();
 
                     let salesData = Array.isArray(res) ? res : (res.sales || []);
+                    currentSaleData = salesData;
                     let summary   = res.summary || {};
                     currentExpenses = parseFloat(summary.expenses) || 0;
                     currentCogs     = parseFloat(summary.cogs) || 0;
@@ -714,6 +733,283 @@
                 $(this).toggle(searchStr.indexOf(val) > -1);
             });
         });
+
+        // ---------------------------------------------------------------
+        // PRINT SALE REPORT (options: customer, name/SR, document type)
+        // ---------------------------------------------------------------
+        function saleEsc(v) {
+            return $('<div>').text(v == null ? '' : String(v)).html();
+        }
+        function saleMoney(v) {
+            return 'Rs ' + (parseFloat(v) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
+        function saleDateOnly(v) {
+            let s = String(v == null ? '' : v).trim();
+            if (!s) return '-';
+            let m = s.match(/^\d{4}-\d{2}-\d{2}/);
+            if (m) return m[0];
+            let d = new Date(s);
+            return isNaN(d.getTime()) ? s : d.toLocaleDateString();
+        }
+
+        $(document).on('click', '.btnPrintSaleReport', function () {
+            if (!currentSaleData || currentSaleData.length === 0) {
+                if (window.Swal) Swal.fire('No Data', 'Print karne ke liye koi sale record nahi hai. Filter lagayen.', 'info');
+                else alert('No sale data to print.');
+                return;
+            }
+
+            if (!window.Swal) {
+                let withCustomer = confirm('With Customer? OK = With Customer, Cancel = Without Customer');
+                let showName = withCustomer ? confirm('Customer ka naam show karna hai? OK = Name, Cancel = Only SR Number') : false;
+                printSaleReport({ withCustomer: withCustomer, showName: showName, docType: 'all' });
+                return;
+            }
+
+            Swal.fire({
+                title: 'Print Sale Report',
+                html: `
+                    <div style="text-align:left; font-size:13px;">
+                        <div style="font-weight:700;color:#334155;margin-bottom:5px;"><i class="fas fa-user" style="color:#4f46e5;"></i> Customer</div>
+                        <label style="display:flex;gap:8px;align-items:center;padding:6px 9px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:5px;cursor:pointer;">
+                            <input type="radio" name="saleCustOpt" value="with" checked style="margin:0;accent-color:#4f46e5;"> <span>With Customer</span>
+                        </label>
+                        <label style="display:flex;gap:8px;align-items:center;padding:6px 9px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:10px;cursor:pointer;">
+                            <input type="radio" name="saleCustOpt" value="without" style="margin:0;accent-color:#4f46e5;"> <span>Without Customer</span>
+                        </label>
+
+                        <div style="font-weight:700;color:#334155;margin-bottom:5px;"><i class="fas fa-id-card" style="color:#0891b2;"></i> Customer Column</div>
+                        <label style="display:flex;gap:8px;align-items:center;padding:6px 9px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:5px;cursor:pointer;">
+                            <input type="radio" name="saleNameOpt" value="name" checked style="margin:0;accent-color:#0891b2;"> <span>Show Customer Name</span>
+                        </label>
+                        <label style="display:flex;gap:8px;align-items:center;padding:6px 9px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:10px;cursor:pointer;">
+                            <input type="radio" name="saleNameOpt" value="sr" style="margin:0;accent-color:#0891b2;"> <span>Only SR / Invoice Number</span>
+                        </label>
+
+                        <div style="font-weight:700;color:#334155;margin-bottom:5px;"><i class="fas fa-file-invoice" style="color:#059669;"></i> Document Type</div>
+                        <label style="display:flex;gap:8px;align-items:center;padding:6px 9px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:5px;cursor:pointer;">
+                            <input type="radio" name="saleDocOpt" value="all" checked style="margin:0;accent-color:#059669;"> <span>All (Quotations + Invoices)</span>
+                        </label>
+                        <label style="display:flex;gap:8px;align-items:center;padding:6px 9px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:5px;cursor:pointer;">
+                            <input type="radio" name="saleDocOpt" value="quotation" style="margin:0;accent-color:#059669;"> <span>Only Quotations</span>
+                        </label>
+                        <label style="display:flex;gap:8px;align-items:center;padding:6px 9px;border:1px solid #e2e8f0;border-radius:8px;cursor:pointer;">
+                            <input type="radio" name="saleDocOpt" value="invoice" style="margin:0;accent-color:#059669;"> <span>Only Invoices</span>
+                        </label>
+                    </div>`,
+                showCancelButton: true,
+                confirmButtonText: '<i class="fas fa-print me-1"></i> Print',
+                cancelButtonText: 'Cancel',
+                confirmButtonColor: '#4f46e5',
+                focusConfirm: false,
+                preConfirm: function () {
+                    let c = document.querySelector('input[name="saleCustOpt"]:checked');
+                    let n = document.querySelector('input[name="saleNameOpt"]:checked');
+                    let d = document.querySelector('input[name="saleDocOpt"]:checked');
+                    return {
+                        withCustomer: !c || c.value === 'with',
+                        showName: !n || n.value === 'name',
+                        docType: d ? d.value : 'all'
+                    };
+                }
+            }).then(function (result) {
+                if (result.isConfirmed && result.value) {
+                    printSaleReport(result.value);
+                }
+            });
+        });
+
+        function printSaleReport(opts) {
+            let rows = (currentSaleData || []).slice();
+            let docType = opts.docType || 'all';
+
+            if (docType === 'quotation') {
+                rows = rows.filter(function (s) { return String(s.sale_status || '').toLowerCase() === 'quotation'; });
+            } else if (docType === 'invoice') {
+                rows = rows.filter(function (s) { return String(s.sale_status || '').toLowerCase() !== 'quotation'; });
+            }
+
+            if (rows.length === 0) {
+                if (window.Swal) Swal.fire('No Data', 'Selected document type ke liye koi record nahi mila.', 'info');
+                else alert('No records for selected document type.');
+                return;
+            }
+
+            let showCustomerCol = !!opts.withCustomer && !!opts.showName;
+            let docLabel = docType === 'quotation' ? 'Only Quotations' : (docType === 'invoice' ? 'Only Invoices' : 'All (Quotations + Invoices)');
+            let customerLabel = opts.withCustomer
+                ? (opts.showName ? 'With Customer Name' : 'Without Customer Name (SR only)')
+                : 'Without Customer';
+
+            let head = '<tr>';
+            head += '<th style="width:28px;" class="c">#</th>';
+            head += '<th class="nw">Date</th>';
+            head += '<th>Invoice / SR No</th>';
+            if (showCustomerCol) head += '<th>Customer</th>';
+            head += '<th>Ref / M.Bill</th><th>Products</th>';
+            head += '<th class="c">Qty</th><th class="r">Price</th><th class="r">Total</th><th class="r">Net</th><th>Returns</th>';
+            head += '</tr>';
+
+            let body = '';
+            let totalNet = 0, totalReturns = 0, totalQty = 0;
+
+            rows.forEach(function (s, i) {
+                let qtyCsv = s.qty ? String(s.qty) : '-';
+                let qtyArr = qtyCsv.split(',');
+                let products = s.product ? String(s.product).split(',').join('<br>') : '-';
+                let qty = qtyArr.join('<br>');
+                let price = s.per_price ? String(s.per_price).split(',').join('<br>') : '-';
+                let total = s.per_total ? String(s.per_total).split(',').join('<br>') : '-';
+
+                let retCell = '-';
+                let rowRet = 0;
+                if (s.returns && s.returns.length) {
+                    retCell = s.returns.map(function (r) {
+                        return saleEsc(r.product) + ' (' + saleEsc(r.qty) + ') - ' + saleEsc(r.per_total);
+                    }).join('<br>');
+                    s.returns.forEach(function (r) { rowRet += parseFloat(r.per_total) || 0; });
+                }
+
+                totalReturns += rowRet;
+                totalNet += parseFloat(s.total_net) || 0;
+                (s.total_pieces ? String(s.total_pieces).split(',') : qtyArr).forEach(function (v) {
+                    totalQty += parseFloat(v) || 0;
+                });
+
+                body += '<tr>';
+                body += '<td class="c">' + (i + 1) + '</td>';
+                body += '<td class="nw">' + saleEsc(saleDateOnly(s.created_at)) + '</td>';
+                body += '<td class="b">' + saleEsc(s.invoice_no || '-') + '</td>';
+                if (showCustomerCol) body += '<td>' + saleEsc(s.customer_name || 'Walk-in') + '</td>';
+                body += '<td>' + saleEsc(s.reference || '-') + '</td>';
+                body += '<td>' + products + '</td>';
+                body += '<td class="c">' + qty + '</td>';
+                body += '<td class="r">' + price + '</td>';
+                body += '<td class="r">' + total + '</td>';
+                body += '<td class="r b">' + saleMoney(s.total_net) + '</td>';
+                body += '<td>' + retCell + '</td>';
+                body += '</tr>';
+            });
+
+            let leadCols = 10 + (showCustomerCol ? 1 : 0) - 2;
+            let foot = '<tfoot><tr>'
+                + '<td colspan="' + leadCols + '" class="r b">Grand Total:</td>'
+                + '<td class="r b">' + saleMoney(totalNet) + '</td>'
+                + '<td class="b">' + saleMoney(totalReturns) + '</td>'
+                + '</tr></tfoot>';
+
+            let start = $('#start_date_desk').val() || $('#start_date_mob').val() || '-';
+            let end = $('#end_date_desk').val() || $('#end_date_mob').val() || '-';
+            let customerText = ($('#customer_id_desk option:selected').text() || $('#customer_id_mob option:selected').text() || 'All Customers').trim();
+
+            let meta = '<div class="meta">'
+                + '<div><b>Filters:</b> Start: ' + saleEsc(start) + ' &nbsp;|&nbsp; End: ' + saleEsc(end)
+                + ' &nbsp;|&nbsp; Customer: ' + saleEsc(customerText)
+                + ' &nbsp;|&nbsp; Document: ' + saleEsc(docLabel)
+                + ' &nbsp;|&nbsp; ' + saleEsc(customerLabel) + '</div>'
+                + '<div><b>Printed:</b> ' + saleEsc(new Date().toLocaleDateString())
+                + ' &nbsp;|&nbsp; <b>Total Records:</b> ' + rows.length
+                + ' &nbsp;|&nbsp; <b>Total Net:</b> ' + saleMoney(totalNet)
+                + ' &nbsp;|&nbsp; <b>Returns:</b> ' + saleMoney(totalReturns) + '</div>'
+                + '</div>';
+
+            let html = '<table class="page-shell"><thead><tr><td>'
+                + '<div class="letterhead">'
+                + '<div class="lh-name">' + saleEsc(saleShopName) + '</div>'
+                + (saleShopAddress ? '<div class="lh-line">' + saleEsc(saleShopAddress) + '</div>' : '')
+                + (saleShopPhone ? '<div class="lh-line"><b>Contact:</b> ' + saleEsc(saleShopPhone) + '</div>' : '')
+                + '<div class="lh-title">Sale Report &mdash; ' + saleEsc(docLabel) + '</div>'
+                + '</div>'
+                + '</td></tr></thead><tbody><tr><td>'
+                + meta
+                + '<table class="data-table"><thead>' + head + '</thead><tbody>' + body + '</tbody>' + foot + '</table>'
+                + '</td></tr></tbody><tfoot><tr><td class="page-gap"></td></tr></tfoot></table>';
+
+            printSaleInIframe(html);
+        }
+
+        function printSaleInIframe(bodyHtml) {
+            let css = `
+                @page { size: A4 landscape; margin: 0; }
+                * { box-sizing: border-box; }
+                html, body { margin: 0; padding: 0; background: #fff; color: #000; }
+                body { font-family: Arial, Helvetica, sans-serif; font-size: 10px; padding: 0 7mm; }
+                .page-shell { width: 100%; border-collapse: collapse; }
+                .page-shell > thead > tr > td,
+                .page-shell > tbody > tr > td,
+                .page-shell > tfoot > tr > td { border: none; padding: 0; }
+                .page-shell > tfoot > tr > td.page-gap { height: 6mm; }
+                .letterhead { text-align: center; border-bottom: 2px solid #000; padding: 6mm 0 5px; margin-bottom: 6px; }
+                .lh-name { font-size: 18px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; }
+                .lh-line { font-size: 10px; line-height: 1.4; }
+                .lh-title { font-size: 12.5px; font-weight: 700; margin-top: 4px; }
+                .meta { font-size: 10px; margin: 4px 0 6px; line-height: 1.5; }
+                .data-table { width: 100%; border-collapse: collapse; }
+                .data-table th, .data-table td { border: 1px solid #777; padding: 3px 4px; vertical-align: top; word-break: break-word; }
+                .data-table th {
+                    background: #e9ecef !important;
+                    -webkit-print-color-adjust: exact !important;
+                    print-color-adjust: exact !important;
+                    text-transform: uppercase;
+                    font-size: 9px;
+                }
+                .data-table tfoot td {
+                    font-weight: bold;
+                    background: #f3f4f6 !important;
+                    -webkit-print-color-adjust: exact !important;
+                    print-color-adjust: exact !important;
+                }
+                .c { text-align: center; }
+                .r { text-align: right; }
+                .b { font-weight: 700; }
+                .nw { white-space: nowrap; }
+                tr { page-break-inside: avoid; break-inside: avoid; }
+            `;
+
+            let existing = document.getElementById('salePrintFrame');
+            if (existing) existing.remove();
+
+            let frame = document.createElement('iframe');
+            frame.id = 'salePrintFrame';
+            frame.setAttribute('aria-hidden', 'true');
+            frame.style.position = 'fixed';
+            frame.style.right = '0';
+            frame.style.bottom = '0';
+            frame.style.width = '0';
+            frame.style.height = '0';
+            frame.style.border = '0';
+            frame.style.opacity = '0';
+            frame.style.pointerEvents = 'none';
+            document.body.appendChild(frame);
+
+            let doc = frame.contentWindow.document;
+            doc.open();
+            doc.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Sale Report</title><style>' + css + '</style></head><body>' + bodyHtml + '</body></html>');
+            doc.close();
+
+            let printed = false;
+            let doPrint = function () {
+                if (printed) return;
+                printed = true;
+                try {
+                    let win = frame.contentWindow;
+                    win.focus();
+                    win.onafterprint = function () { frame.remove(); };
+                    win.print();
+                } catch (e) {
+                    console.error('Sale print failed, falling back to window.print()', e);
+                    window.print();
+                }
+                window.setTimeout(function () { if (frame.parentNode) frame.remove(); }, 120000);
+            };
+
+            if (frame.contentWindow.document.readyState === 'complete') {
+                window.setTimeout(doPrint, 250);
+            } else {
+                frame.onload = function () { window.setTimeout(doPrint, 250); };
+                window.setTimeout(doPrint, 800);
+            }
+        }
 
         // Export CSV Handler
         $(document).on('click', '.btnExportCsvTrigger', function() {

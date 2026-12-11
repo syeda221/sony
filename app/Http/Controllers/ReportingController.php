@@ -3433,6 +3433,7 @@ class ReportingController extends Controller
                     'total_net' => $netAmount,
                     'created_at' => $sale->created_at ? $sale->created_at->format('Y-m-d h:i A') : '-',
                     'customer_name' => $sale->customer_relation ? $sale->customer_relation->customer_name : ($sale->walkin_name ?: 'Walk-in'),
+                    'sale_status' => $sale->sale_status ?? '',
                     'customer_province' => $sale->customer_relation->province ?? '',
                     'customer_city' => $sale->customer_relation->city ?? '',
                     'customer_area' => $sale->customer_relation->area ?? '',

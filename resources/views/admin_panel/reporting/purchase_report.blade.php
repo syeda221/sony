@@ -372,6 +372,15 @@
 
         let rawRows = [];
 
+        @php
+            $purchaseShopName = \App\Models\Setting::get('company_name', config('app.name', 'Innotech'));
+            $purchaseShopAddress = \App\Models\Setting::get('company_address', '');
+            $purchaseShopPhone = \App\Models\Setting::get('company_phone', '');
+        @endphp
+        let purchaseShopName = @json($purchaseShopName);
+        let purchaseShopAddress = @json($purchaseShopAddress);
+        let purchaseShopPhone = @json($purchaseShopPhone);
+
         function loadReport() {
             let start = $(".startDateInput").val();
             let end = $(".endDateInput").val();
@@ -582,9 +591,240 @@
             loadReport();
         });
 
-        $(".btnPrintReport").click(function() {
-            window.print();
+        // ── PRINT PURCHASE REPORT ──
+        function purchaseEsc(v) {
+            return $('<div>').text(v == null ? '' : String(v)).html();
+        }
+        function purchaseMoney(v) {
+            return 'Rs ' + (parseFloat(v) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
+        function purchaseDateOnly(v) {
+            let s = String(v == null ? '' : v).trim();
+            if (!s) return '-';
+            let m = s.match(/^\d{4}-\d{2}-\d{2}/);
+            if (m) return m[0];
+            let d = new Date(s);
+            return isNaN(d.getTime()) ? s : d.toLocaleDateString();
+        }
+
+        $(document).on('click', '.btnPrintReport', function () {
+            if (!rawRows || rawRows.length === 0) {
+                if (window.Swal) Swal.fire('No Data', 'Print karne ke liye koi purchase record nahi hai. Filter lagayen.', 'info');
+                else alert('No purchase data to print.');
+                return;
+            }
+
+            if (!window.Swal) {
+                let withVendor = confirm('With Vendor? OK = With Vendor, Cancel = Without Vendor');
+                printPurchaseReport({ withVendor: withVendor });
+                return;
+            }
+
+            Swal.fire({
+                title: 'Print Purchase Report',
+                html: `
+                    <div style="text-align:left; font-size:13px;">
+                        <div style="font-weight:700;color:#334155;margin-bottom:5px;"><i class="fas fa-truck" style="color:#4f46e5;"></i> Vendor</div>
+                        <label style="display:flex;gap:8px;align-items:center;padding:6px 9px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:5px;cursor:pointer;">
+                            <input type="radio" name="purchVendorOpt" value="with" checked style="margin:0;accent-color:#4f46e5;"> <span>With Vendor</span>
+                        </label>
+                        <label style="display:flex;gap:8px;align-items:center;padding:6px 9px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:4px;cursor:pointer;">
+                            <input type="radio" name="purchVendorOpt" value="without" style="margin:0;accent-color:#4f46e5;"> <span>Without Vendor</span>
+                        </label>
+                    </div>`,
+                showCancelButton: true,
+                confirmButtonText: '<i class="fas fa-print me-1"></i> Print',
+                cancelButtonText: 'Cancel',
+                confirmButtonColor: '#4f46e5',
+                focusConfirm: false,
+                preConfirm: function () {
+                    let v = document.querySelector('input[name="purchVendorOpt"]:checked');
+                    return { withVendor: !v || v.value === 'with' };
+                }
+            }).then(function (result) {
+                if (result.isConfirmed && result.value) {
+                    printPurchaseReport(result.value);
+                }
+            });
         });
+
+        function printPurchaseReport(opts) {
+            let rows = (rawRows || []).slice();
+            let withVendor = !!opts.withVendor;
+
+            let head = '<tr>';
+            head += '<th class="c" style="width:28px;">#</th>';
+            head += '<th class="nw">Date</th>';
+            head += '<th class="nw">Invoice No</th>';
+            if (withVendor) head += '<th>Vendor</th>';
+            head += '<th class="nw">Code</th><th>Item Name</th>';
+            head += '<th class="c">Qty</th><th class="c">Unit</th>';
+            head += '<th class="r">Price</th><th class="r">Line Total</th>';
+            head += '<th class="c">Returns</th><th class="r">Net</th><th class="r">Paid</th><th class="r">Due</th>';
+            head += '</tr>';
+
+            let body = '';
+            let totalQty = 0, totalNet = 0, totalPaid = 0, totalDue = 0;
+
+            rows.forEach(function (row, i) {
+                let qty = parseFloat(row.qty || 0);
+                let net = parseFloat(row.net_amount || 0);
+                let paid = parseFloat(row.paid_amount || 0);
+                let due = parseFloat(row.due_amount || 0);
+                let price = parseFloat(row.price || 0);
+                let lineTotal = parseFloat(row.line_total || 0);
+
+                totalQty += qty; totalNet += net; totalPaid += paid; totalDue += due;
+
+                let retCell = '-';
+                if (row.returns && row.returns.length) {
+                    retCell = row.returns.map(function (r) {
+                        return purchaseEsc(r.qty) + ' (' + purchaseMoney(r.line_total) + ')';
+                    }).join('<br>');
+                }
+
+                body += '<tr>';
+                body += '<td class="c">' + (i + 1) + '</td>';
+                body += '<td class="nw">' + purchaseEsc(purchaseDateOnly(row.purchase_date)) + '</td>';
+                body += '<td class="nw b">' + purchaseEsc(row.invoice_no || '-') + '</td>';
+                if (withVendor) body += '<td>' + purchaseEsc(row.vendor_name || 'Unknown Vendor') + '</td>';
+                body += '<td class="nw">' + purchaseEsc(row.item_code || '-') + '</td>';
+                body += '<td>' + purchaseEsc(row.item_name || '-') + '</td>';
+                body += '<td class="c">' + qty.toFixed(2) + '</td>';
+                body += '<td class="c">' + purchaseEsc(row.unit || 'pc') + '</td>';
+                body += '<td class="r">' + purchaseMoney(price) + '</td>';
+                body += '<td class="r">' + purchaseMoney(lineTotal) + '</td>';
+                body += '<td class="c">' + retCell + '</td>';
+                body += '<td class="r b">' + purchaseMoney(net) + '</td>';
+                body += '<td class="r">' + purchaseMoney(paid) + '</td>';
+                body += '<td class="r">' + purchaseMoney(due) + '</td>';
+                body += '</tr>';
+            });
+
+            let lead = withVendor ? 10 : 9;
+            let foot = '<tfoot><tr>'
+                + '<td colspan="' + lead + '" class="r b">Grand Total:</td>'
+                + '<td class="r b">' + purchaseMoney(totalNet) + '</td>'
+                + '<td class="r b">' + purchaseMoney(totalPaid) + '</td>'
+                + '<td class="r b">' + purchaseMoney(totalDue) + '</td>'
+                + '</tr></tfoot>';
+
+            let start = $('#start_date_desk').val() || $('#start_date_mob').val() || '-';
+            let end = $('#end_date_desk').val() || $('#end_date_mob').val() || '-';
+            let vendorText = ($('#vendor_id_desk option:selected').text() || $('#vendor_id_mob option:selected').text() || 'All Vendors').trim();
+            let productText = ($('#product_id_desk option:selected').text() || $('#product_id_mob option:selected').text() || 'All Products').trim();
+            let vendorLabel = withVendor ? 'With Vendor' : 'Without Vendor';
+
+            let meta = '<div class="meta">'
+                + '<div><b>Filters:</b> Start: ' + purchaseEsc(start) + ' &nbsp;|&nbsp; End: ' + purchaseEsc(end)
+                + ' &nbsp;|&nbsp; Vendor: ' + purchaseEsc(vendorText)
+                + ' &nbsp;|&nbsp; Product: ' + purchaseEsc(productText)
+                + ' &nbsp;|&nbsp; ' + purchaseEsc(vendorLabel) + '</div>'
+                + '<div><b>Printed:</b> ' + purchaseEsc(new Date().toLocaleDateString())
+                + ' &nbsp;|&nbsp; <b>Total Records:</b> ' + rows.length
+                + ' &nbsp;|&nbsp; <b>Total Qty:</b> ' + totalQty.toFixed(2)
+                + ' &nbsp;|&nbsp; <b>Total Net:</b> ' + purchaseMoney(totalNet)
+                + ' &nbsp;|&nbsp; <b>Paid:</b> ' + purchaseMoney(totalPaid)
+                + ' &nbsp;|&nbsp; <b>Due:</b> ' + purchaseMoney(totalDue) + '</div>'
+                + '</div>';
+
+            let html = '<table class="page-shell"><thead><tr><td>'
+                + '<div class="letterhead">'
+                + '<div class="lh-name">' + purchaseEsc(purchaseShopName) + '</div>'
+                + (purchaseShopAddress ? '<div class="lh-line">' + purchaseEsc(purchaseShopAddress) + '</div>' : '')
+                + (purchaseShopPhone ? '<div class="lh-line"><b>Contact:</b> ' + purchaseEsc(purchaseShopPhone) + '</div>' : '')
+                + '<div class="lh-title">Purchase Report &mdash; ' + purchaseEsc(vendorLabel) + '</div>'
+                + '</div>'
+                + '</td></tr></thead><tbody><tr><td>'
+                + meta
+                + '<table class="data-table"><thead>' + head + '</thead><tbody>' + body + '</tbody>' + foot + '</table>'
+                + '</td></tr></tbody><tfoot><tr><td class="page-gap"></td></tr></tfoot></table>';
+
+            printPurchaseInIframe(html);
+        }
+
+        function printPurchaseInIframe(bodyHtml) {
+            let css = `
+                @page { size: A4 landscape; margin: 0; }
+                * { box-sizing: border-box; }
+                html, body { margin: 0; padding: 0; background: #fff; color: #000; }
+                body { font-family: Arial, Helvetica, sans-serif; font-size: 10px; padding: 0 7mm; }
+                .page-shell { width: 100%; border-collapse: collapse; }
+                .page-shell > thead > tr > td,
+                .page-shell > tbody > tr > td,
+                .page-shell > tfoot > tr > td { border: none; padding: 0; }
+                .page-shell > tfoot > tr > td.page-gap { height: 6mm; }
+                .letterhead { text-align: center; border-bottom: 2px solid #000; padding: 6mm 0 5px; margin-bottom: 6px; }
+                .lh-name { font-size: 18px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; }
+                .lh-line { font-size: 10px; line-height: 1.4; }
+                .lh-title { font-size: 12.5px; font-weight: 700; margin-top: 4px; }
+                .meta { font-size: 10px; margin: 4px 0 6px; line-height: 1.5; }
+                .data-table { width: 100%; border-collapse: collapse; }
+                .data-table th, .data-table td { border: 1px solid #777; padding: 3px 4px; vertical-align: top; word-break: break-word; }
+                .data-table th {
+                    background: #e9ecef !important;
+                    -webkit-print-color-adjust: exact !important;
+                    print-color-adjust: exact !important;
+                    text-transform: uppercase;
+                    font-size: 9px;
+                }
+                .data-table tfoot td {
+                    font-weight: bold;
+                    background: #f3f4f6 !important;
+                    -webkit-print-color-adjust: exact !important;
+                    print-color-adjust: exact !important;
+                }
+                .c { text-align: center; }
+                .r { text-align: right; }
+                .b { font-weight: 700; }
+                .nw { white-space: nowrap; }
+                tr { page-break-inside: avoid; break-inside: avoid; }
+            `;
+
+            let existing = document.getElementById('purchasePrintFrame');
+            if (existing) existing.remove();
+
+            let frame = document.createElement('iframe');
+            frame.id = 'purchasePrintFrame';
+            frame.setAttribute('aria-hidden', 'true');
+            frame.style.position = 'fixed';
+            frame.style.right = '0';
+            frame.style.bottom = '0';
+            frame.style.width = '0';
+            frame.style.height = '0';
+            frame.style.border = '0';
+            frame.style.opacity = '0';
+            frame.style.pointerEvents = 'none';
+            document.body.appendChild(frame);
+
+            let doc = frame.contentWindow.document;
+            doc.open();
+            doc.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Purchase Report</title><style>' + css + '</style></head><body>' + bodyHtml + '</body></html>');
+            doc.close();
+
+            let printed = false;
+            let doPrint = function () {
+                if (printed) return;
+                printed = true;
+                try {
+                    let win = frame.contentWindow;
+                    win.focus();
+                    win.onafterprint = function () { frame.remove(); };
+                    win.print();
+                } catch (e) {
+                    console.error('Purchase print failed, falling back to window.print()', e);
+                    window.print();
+                }
+                window.setTimeout(function () { if (frame.parentNode) frame.remove(); }, 120000);
+            };
+
+            if (frame.contentWindow.document.readyState === 'complete') {
+                window.setTimeout(doPrint, 250);
+            } else {
+                frame.onload = function () { window.setTimeout(doPrint, 250); };
+                window.setTimeout(doPrint, 800);
+            }
+        }
 
         $(".btnCsvTrigger").click(function() {
             exportToCSV();

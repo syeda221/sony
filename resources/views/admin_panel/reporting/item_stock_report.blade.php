@@ -1524,7 +1524,7 @@ $(document).ready(function() {
     }
 
     // ── Serial Numbers Appendix (printed when "With Serial Number" is chosen) ──
-    function renderSerialPrintSection(rows, serialsMap, withPrices) {
+    function renderSerialPrintSection(rows, serialsMap, withPrices, pageHeaderHtml) {
         let groups = [];
         let seen = {};
 
@@ -1535,7 +1535,9 @@ $(document).ready(function() {
             groups.push(row);
         });
 
-        let html = `<div class="serial-section"><h3><i class="fas fa-barcode"></i> Serial Number Listing (Available / In-Stock)</h3>`;
+        let html = `<div class="serial-section">`
+            + (pageHeaderHtml || '')
+            + `<h3>Serial Number Listing (Available / In-Stock)</h3>`;
         let totalSerials = 0;
 
         $.each(groups, function (g, row) {
@@ -1620,6 +1622,12 @@ $(document).ready(function() {
         let shopAddress = @json($shopAddress);
         let shopPhone = @json($shopPhone);
 
+        let shopHeadHtml = `
+            <h1>${escHtml(shopName)}</h1>
+            ${shopAddress ? `<div class="print-company">${escHtml(shopAddress)}</div>` : ''}
+            ${shopPhone ? `<div class="print-company"><strong>Contact:</strong> ${escHtml(shopPhone)}</div>` : ''}
+        `;
+
         // Build main printable table
         let mainTable = (mode === 'ledger')
             ? renderPrintLedgerTable(data, withPrices)
@@ -1629,7 +1637,12 @@ $(document).ready(function() {
         let serialSection = '';
         if (withSerials) {
             let serialsMap = await collectSerialsForPrint(data);
-            serialSection = renderSerialPrintSection(data, serialsMap, withPrices);
+            let serialPageHeader = `
+                <div class="print-header">
+                    ${shopHeadHtml}
+                    <h2>Item Stock Report — Serial Number Listing</h2>
+                </div>`;
+            serialSection = renderSerialPrintSection(data, serialsMap, withPrices, serialPageHeader);
         }
 
         let filtersHtml = `
@@ -1646,9 +1659,7 @@ $(document).ready(function() {
 
         let html = `
             <div class="print-header">
-                <h1>${escHtml(shopName)}</h1>
-                ${shopAddress ? `<div class="print-company">${escHtml(shopAddress)}</div>` : ''}
-                ${shopPhone ? `<div class="print-company"><strong>Contact:</strong> ${escHtml(shopPhone)}</div>` : ''}
+                ${shopHeadHtml}
                 <h2>Item Stock Report — ${escHtml(modeLabel)}</h2>
                 <h2 style="font-size:11px;">Print ${escHtml(printTypeLabel)} / ${escHtml(priceTypeLabel)}</h2>
                 <div class="print-meta"><strong>Printed:</strong> ${escHtml(printedOn)} &nbsp;|&nbsp; <strong>Total Items:</strong> ${data.length.toLocaleString()}</div>
