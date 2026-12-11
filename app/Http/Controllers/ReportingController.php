@@ -617,7 +617,7 @@ class ReportingController extends Controller
         $dateFrom    = $request->date_from;
         $dateTo      = $request->date_to;
 
-        $productsQuery = Product::with(['warehouseStocks', 'unit', 'category_relation']);
+        $productsQuery = Product::with(['warehouseStocks.warehouse', 'unit', 'category_relation']);
 
         if ($productId && $productId !== 'all') {
             $productsQuery->where('id', $productId);
@@ -665,6 +665,29 @@ class ReportingController extends Controller
         foreach ($products as $product) {
             $productRebate = round((float) ($rebatesByProduct[$product->id] ?? 0), 2);
             $rebateAssignedForProduct = false;
+
+            // Warehouse display for the printable report
+            $warehouseDisplay = '';
+            if ($warehouseId && $warehouseId !== 'all') {
+                $wsRow = $product->warehouseStocks->firstWhere('warehouse_id', (int) $warehouseId);
+                if ($wsRow && $wsRow->warehouse) {
+                    $warehouseDisplay = $wsRow->warehouse->warehouse_name;
+                }
+            }
+            if ($warehouseDisplay === '') {
+                $stockWs = $product->warehouseStocks->filter(fn($w) => (float) ($w->total_pieces ?? 0) > 0);
+                if ($stockWs->isEmpty()) {
+                    $stockWs = $product->warehouseStocks;
+                }
+                $warehouseDisplay = $stockWs
+                    ->map(fn($w) => $w->warehouse->warehouse_name ?? null)
+                    ->filter()
+                    ->unique()
+                    ->implode(', ');
+            }
+            if ($warehouseDisplay === '') {
+                $warehouseDisplay = 'Main Stock';
+            }
             // Determine default purchase price per piece
             $productPurchPrice = 0;
             if ($product->size_mode === 'by_size' || $product->size_mode === 'by_m2') {
@@ -1122,6 +1145,7 @@ class ReportingController extends Controller
                         'item_code'       => $product->item_code,
                         'item_name'       => $vName . (!empty(array_filter([$vSize, $vColor], fn($val) => !empty($val) && trim($val) !== '-' && trim($val) !== '')) ? ' (' . implode(' | ', array_filter([$vSize, $vColor], fn($val) => !empty($val) && trim($val) !== '-' && trim($val) !== '')) . ')' : ''),
                         'category_name'   => $product->category_relation->name ?? 'Standard',
+                        'warehouse_name'  => $warehouseDisplay,
                         'unit_name'       => $vUnitName,
                         'size_mode'       => $sizeMode,
                         'initial_stock'   => $initial,
@@ -1314,6 +1338,7 @@ class ReportingController extends Controller
                     'item_code'       => $product->item_code,
                     'item_name'       => $product->item_name,
                     'category_name'   => $product->category_relation->name ?? 'Standard',
+                    'warehouse_name'  => $warehouseDisplay,
                     'unit_name'       => $unitName,
                     'size_mode'       => $sizeMode,
                     'initial_stock'   => $initial,

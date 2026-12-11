@@ -98,27 +98,24 @@
     @page { margin: 8mm; }
 
     @media print {
-        body.printing-item-stock * { visibility: hidden !important; }
-        body.printing-item-stock #itemStockPrintContainer,
-        body.printing-item-stock #itemStockPrintContainer * { visibility: visible !important; }
+        /* Hide everything except the printable container so pages paginate correctly */
+        body.printing-item-stock > *:not(#itemStockPrintContainer) { display: none !important; }
         body.printing-item-stock #itemStockPrintContainer {
             display: block !important;
-            position: absolute !important;
-            left: 0 !important;
-            top: 0 !important;
+            position: static !important;
             width: 100% !important;
             background: #fff !important;
             color: #000 !important;
-            padding: 10px !important;
-            z-index: 99999 !important;
+            padding: 0 !important;
         }
 
         #itemStockPrintContainer { color: #000; font-size: 11px; }
 
         /* Print Header */
         #itemStockPrintContainer .print-header { text-align: center; margin-bottom: 12px; border-bottom: 2px solid #000; padding-bottom: 8px; }
-        #itemStockPrintContainer .print-header h1 { font-size: 17px; margin: 0 0 3px; text-transform: uppercase; letter-spacing: .5px; }
-        #itemStockPrintContainer .print-header h2 { font-size: 12.5px; margin: 0 0 4px; }
+        #itemStockPrintContainer .print-header h1 { font-size: 18px; margin: 0 0 3px; text-transform: uppercase; letter-spacing: .5px; }
+        #itemStockPrintContainer .print-company { font-size: 10.5px; color: #222; line-height: 1.45; }
+        #itemStockPrintContainer .print-header h2 { font-size: 12.5px; margin: 6px 0 4px; }
         #itemStockPrintContainer .print-meta { font-size: 10.5px; color: #444; margin-top: 3px; }
         #itemStockPrintContainer .print-filters { font-size: 10.5px; margin-top: 5px; text-align: left; }
 
@@ -147,8 +144,8 @@
         }
         #itemStockPrintContainer tr { page-break-inside: avoid; }
 
-        /* Serial Number Section */
-        #itemStockPrintContainer .serial-section { margin-top: 16px; }
+        /* Serial Number Section — always starts on a fresh page */
+        #itemStockPrintContainer .serial-section { margin-top: 0; page-break-before: always; break-before: page; }
         #itemStockPrintContainer .serial-section > h3 { font-size: 12px; margin: 10px 0 4px; border-bottom: 1px solid #999; padding-bottom: 3px; }
         #itemStockPrintContainer .serial-group { margin-bottom: 12px; }
         #itemStockPrintContainer .serial-group h4 { font-size: 10.5px; margin: 8px 0 3px; }
@@ -278,8 +275,7 @@
                 <label class="rpt-flabel">Stock Status</label>
                 <select name="stock_status" id="stock_status" class="rpt-finput">
                     <option value="all">-- All Stock --</option>
-                    <option value="in_stock">In Stock (Available)</option>
-                    <option value="low_stock">Low Stock</option>
+                    <option value="in_stock">Available</option>
                     <option value="out_of_stock">Out of Stock</option>
                 </select>
             </div>
@@ -874,11 +870,12 @@ $(document).ready(function() {
         let data = allReportData || [];
 
         if (status === 'in_stock') {
+            // Low stock is treated as Available (only true zero stock is Out of Stock)
             data = data.filter(function (r) {
-                return r.status !== 'out_of_stock' && r.status !== 'low_stock';
+                return r.status !== 'out_of_stock';
             });
-        } else if (status === 'low_stock' || status === 'out_of_stock') {
-            data = data.filter(function (r) { return r.status === status; });
+        } else if (status === 'out_of_stock') {
+            data = data.filter(function (r) { return r.status === 'out_of_stock'; });
         }
 
         currentReportData = data;
@@ -971,11 +968,9 @@ $(document).ready(function() {
             `;
 
             if (mode === 'summary') {
-                let statusBadge = '<span class="status-healthy"><i class="fas fa-check-circle me-1"></i> Healthy</span>';
+                let statusBadge = '<span class="status-healthy"><i class="fas fa-check-circle me-1"></i> Available</span>';
                 if (row.status === 'out_of_stock') {
                     statusBadge = '<span class="status-out"><i class="fas fa-times-circle me-1"></i> Out of Stock</span>';
-                } else if (row.status === 'low_stock') {
-                    statusBadge = '<span class="status-low"><i class="fas fa-exclamation-triangle me-1"></i> Low Stock</span>';
                 }
 
                 let rowHtml = `
@@ -1305,8 +1300,7 @@ $(document).ready(function() {
 
         let statusLabels = {
             all: 'All Stock',
-            in_stock: 'In Stock (Available)',
-            low_stock: 'Low Stock',
+            in_stock: 'Available',
             out_of_stock: 'Out of Stock'
         };
 
@@ -1332,15 +1326,13 @@ $(document).ready(function() {
             totalValue += stockVal;
             totalRebate += rebVal;
 
-            let statusLabel = 'Healthy';
+            let statusLabel = 'Available';
             if (row.status === 'out_of_stock') statusLabel = 'Out of Stock';
-            else if (row.status === 'low_stock') statusLabel = 'Low Stock';
 
             let priceCells = '';
             if (withPrices) {
                 priceCells = `
                     <td class="text-end">Rs ${fmtMoney(row.average_price)}</td>
-                    <td class="text-end">${rebVal > 0 ? '-Rs ' + fmtMoney(rebVal) : '—'}</td>
                     <td class="text-end">Rs ${fmtMoney(stockVal)}</td>`;
             }
 
@@ -1350,28 +1342,21 @@ $(document).ready(function() {
                     <td>${escHtml(row.item_code || '')}</td>
                     <td>${escHtml(row.item_name || '')}</td>
                     <td>${escHtml(row.category_name || '')}</td>
-                    <td class="text-center">${escHtml(row.unit_name || '')}</td>
+                    <td>${escHtml(row.warehouse_name || '—')}</td>
                     <td class="text-center">${escHtml(row.formatted_stock || '')}</td>
-                    <td class="text-center">${escHtml(stripTags(row.carton_display || '—'))}</td>
                     ${priceCells}
                     <td class="text-center">${escHtml(statusLabel)}</td>
                 </tr>`;
         });
 
-        let rebateCell = totalRebate > 0
-            ? `<span>-Rs ${fmtMoney(totalRebate)}</span>`
-            : `<span>Rs 0.00</span>`;
-
         let priceHead = withPrices ? `
                         <th style="width:75px;" class="text-end">Avg Cost (Rs)</th>
-                        <th style="width:80px;" class="text-end">Rebate (Less)</th>
                         <th style="width:90px;" class="text-end">Stock Value (Rs)</th>` : '';
 
         let priceFoot = withPrices ? `
                 <tfoot>
                     <tr>
-                        <td colspan="8" class="text-end">Grand Stock Valuation Total:</td>
-                        <td class="text-end">${rebateCell}</td>
+                        <td colspan="7" class="text-end">Grand Stock Valuation Total:</td>
                         <td class="text-end"><span>Rs ${fmtMoney(totalValue)}</span></td>
                         <td></td>
                     </tr>
@@ -1385,9 +1370,8 @@ $(document).ready(function() {
                         <th style="width:80px;">Item Code</th>
                         <th>Item / Variant Name</th>
                         <th>Category</th>
-                        <th style="width:60px;" class="text-center">Unit Type</th>
+                        <th style="width:110px;">Warehouse</th>
                         <th style="width:90px;" class="text-center">Stock Balance</th>
-                        <th style="width:95px;" class="text-center">Cartons / Loose</th>
                         ${priceHead}
                         <th style="width:70px;" class="text-center">Status</th>
                     </tr>
@@ -1425,7 +1409,6 @@ $(document).ready(function() {
             let priceCells = '';
             if (withPrices) {
                 priceCells = `
-                    <td class="text-end">${rebVal > 0 ? '-Rs ' + fmtMoney(rebVal) : '—'}</td>
                     <td class="text-end">Rs ${fmtMoney(stockVal)}</td>`;
             }
 
@@ -1434,6 +1417,7 @@ $(document).ready(function() {
                     <td class="text-center">${i + 1}</td>
                     <td>${escHtml(row.item_code || '')}</td>
                     <td>${escHtml(row.item_name || '')}</td>
+                    <td>${escHtml(row.warehouse_name || '—')}</td>
                     <td class="text-end">${fmtNum(row.initial_stock)}</td>
                     <td class="text-end">${purchasedTxt}</td>
                     <td class="text-end">${soldTxt}</td>
@@ -1445,19 +1429,13 @@ $(document).ready(function() {
                 </tr>`;
         });
 
-        let rebateCell = totalRebate > 0
-            ? `<span>-Rs ${fmtMoney(totalRebate)}</span>`
-            : `<span>Rs 0.00</span>`;
-
         let priceHead = withPrices ? `
-                        <th class="text-end">Rebate (Less)</th>
                         <th class="text-end">Stock Value (Rs)</th>` : '';
 
         let priceFoot = withPrices ? `
                 <tfoot>
                     <tr>
-                        <td colspan="10" class="text-end">Grand Stock Valuation Total:</td>
-                        <td class="text-end">${rebateCell}</td>
+                        <td colspan="11" class="text-end">Grand Stock Valuation Total:</td>
                         <td class="text-end"><span>Rs ${fmtMoney(totalValue)}</span></td>
                     </tr>
                 </tfoot>` : '';
@@ -1469,6 +1447,7 @@ $(document).ready(function() {
                         <th style="width:24px;">#</th>
                         <th style="width:70px;">Item Code</th>
                         <th>Item / Variant Name</th>
+                        <th>Warehouse</th>
                         <th class="text-end">Opening</th>
                         <th class="text-end">Purchased (+)</th>
                         <th class="text-end">Sold (-)</th>
@@ -1582,7 +1561,6 @@ $(document).ready(function() {
                             <td>${escHtml(s.variant_key && s.variant_key !== '-' ? s.variant_key : '-')}</td>
                             <td>${escHtml(s.batch_no || '-')}</td>
                             <td>${escHtml(s.warehouse_name || 'Main Stock')}</td>
-                            <td>${escHtml(s.expiry_date || '-')}</td>
                             ${costCell}
                         </tr>`;
                 });
@@ -1598,7 +1576,6 @@ $(document).ready(function() {
                                 <th>Variant</th>
                                 <th>Batch No</th>
                                 <th>Warehouse</th>
-                                <th>Expiry Date</th>
                                 ${costHead}
                             </tr>
                         </thead>
@@ -1634,7 +1611,14 @@ $(document).ready(function() {
         let modeLabel = mode === 'ledger' ? 'Detailed Movement Ledger' : 'Valuation & Stock Summary';
         let printTypeLabel = withSerials ? 'With Serial Number' : 'Without Serial Number';
         let priceTypeLabel = withPrices ? 'With Price' : 'Without Price';
-        let appName = @json(config('app.name', 'Innotech'));
+        @php
+            $shopName = \App\Models\Setting::get('company_name', config('app.name', 'Innotech'));
+            $shopAddress = \App\Models\Setting::get('company_address', '');
+            $shopPhone = \App\Models\Setting::get('company_phone', '');
+        @endphp
+        let shopName = @json($shopName);
+        let shopAddress = @json($shopAddress);
+        let shopPhone = @json($shopPhone);
 
         // Build main printable table
         let mainTable = (mode === 'ledger')
@@ -1662,8 +1646,11 @@ $(document).ready(function() {
 
         let html = `
             <div class="print-header">
-                <h1>${escHtml(appName)} — Item Stock Report</h1>
-                <h2>${escHtml(modeLabel)} — Print ${escHtml(printTypeLabel)} / ${escHtml(priceTypeLabel)}</h2>
+                <h1>${escHtml(shopName)}</h1>
+                ${shopAddress ? `<div class="print-company">${escHtml(shopAddress)}</div>` : ''}
+                ${shopPhone ? `<div class="print-company"><strong>Contact:</strong> ${escHtml(shopPhone)}</div>` : ''}
+                <h2>Item Stock Report — ${escHtml(modeLabel)}</h2>
+                <h2 style="font-size:11px;">Print ${escHtml(printTypeLabel)} / ${escHtml(priceTypeLabel)}</h2>
                 <div class="print-meta"><strong>Printed:</strong> ${escHtml(printedOn)} &nbsp;|&nbsp; <strong>Total Items:</strong> ${data.length.toLocaleString()}</div>
                 <div class="print-filters">${filtersHtml}</div>
             </div>
@@ -1671,22 +1658,99 @@ $(document).ready(function() {
             ${serialSection}
         `;
 
-        let $pc = $('#itemStockPrintContainer');
-        if ($pc.length === 0) {
-            $pc = $('<div id="itemStockPrintContainer"></div>').appendTo('body');
-        }
-        $pc.html(html);
-        $('body').addClass('printing-item-stock');
+        // Print via a dedicated hidden iframe (isolated document → no blank pages,
+        // no interference from the app layout, and reliable multi-page pagination)
+        printHtmlInIframe(html);
+    }
 
-        let afterPrint = function () {
-            $('body').removeClass('printing-item-stock');
-            $pc.html('');
-            window.removeEventListener('afterprint', afterPrint);
+    function printHtmlInIframe(bodyHtml) {
+        let printCss = `
+            @page { margin: 8mm; }
+            * { box-sizing: border-box; }
+            html, body { margin: 0; padding: 0; background: #fff; color: #000; }
+            body { font-family: Arial, Helvetica, sans-serif; font-size: 11px; padding: 10px; }
+            .print-header { text-align: center; margin-bottom: 12px; border-bottom: 2px solid #000; padding-bottom: 8px; }
+            .print-header h1 { font-size: 18px; margin: 0 0 3px; text-transform: uppercase; letter-spacing: .5px; }
+            .print-company { font-size: 10.5px; color: #222; line-height: 1.45; }
+            .print-header h2 { font-size: 12.5px; margin: 6px 0 4px; }
+            .print-meta { font-size: 10.5px; color: #444; margin-top: 3px; }
+            .print-filters { font-size: 10.5px; margin-top: 5px; text-align: left; }
+            table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 9.5px; }
+            th, td { border: 1px solid #777; padding: 3.5px 5px; vertical-align: top; word-break: break-word; }
+            th {
+                background: #e9ecef !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+                text-transform: uppercase;
+                font-size: 9px;
+                letter-spacing: .3px;
+                text-align: left;
+            }
+            td.text-end, th.text-end { text-align: right; }
+            td.text-center, th.text-center { text-align: center; }
+            tfoot td {
+                font-weight: bold;
+                background: #f3f4f6 !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+            }
+            tr { page-break-inside: avoid; break-inside: avoid; }
+            .serial-section { page-break-before: always; break-before: page; margin-top: 0; }
+            .serial-section > h3 { font-size: 12px; margin: 10px 0 4px; border-bottom: 1px solid #999; padding-bottom: 3px; }
+            .serial-group { margin-bottom: 12px; }
+            .serial-group h4 { font-size: 10.5px; margin: 8px 0 3px; }
+            .serial-group h4 code { font-size: 10px; border: 1px solid #ccc; padding: 1px 4px; border-radius: 3px; }
+            .serial-empty { font-size: 10px; color: #555; margin: 4px 0; }
+        `;
+
+        let existing = document.getElementById('itemStockPrintFrame');
+        if (existing) existing.remove();
+
+        let frame = document.createElement('iframe');
+        frame.id = 'itemStockPrintFrame';
+        frame.setAttribute('aria-hidden', 'true');
+        frame.style.position = 'fixed';
+        frame.style.right = '0';
+        frame.style.bottom = '0';
+        frame.style.width = '0';
+        frame.style.height = '0';
+        frame.style.border = '0';
+        frame.style.opacity = '0';
+        frame.style.pointerEvents = 'none';
+        document.body.appendChild(frame);
+
+        let doc = frame.contentWindow.document;
+        doc.open();
+        doc.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Item Stock Report</title>'
+            + '<style>' + printCss + '</style></head><body>' + bodyHtml + '</body></html>');
+        doc.close();
+
+        let printed = false;
+        let doPrint = function () {
+            if (printed) return;
+            printed = true;
+            try {
+                let win = frame.contentWindow;
+                win.focus();
+                win.onafterprint = function () { frame.remove(); };
+                win.print();
+            } catch (e) {
+                console.error('Iframe print failed, falling back to window.print()', e);
+                window.print();
+            }
+            // Cleanup safety net (keeps the frame alive long enough for the print dialog)
+            window.setTimeout(function () {
+                if (frame.parentNode) frame.remove();
+            }, 120000);
         };
-        window.addEventListener('afterprint', afterPrint);
 
-        // Give the browser a moment to lay out, then print
-        window.setTimeout(function () { window.print(); }, 50);
+        // Give the isolated document a tick to lay out before printing
+        if (frame.contentWindow.document.readyState === 'complete') {
+            window.setTimeout(doPrint, 200);
+        } else {
+            frame.onload = function () { window.setTimeout(doPrint, 200); };
+            window.setTimeout(doPrint, 800);
+        }
     }
 
     // Print button → ask: Serial Number (with/without) + Price (with/without)
