@@ -1460,6 +1460,14 @@
                                 </td>
                             </tr>
                             @endif
+
+                            @if(!empty($sale->reference))
+                            <tr>
+                                <td class="lbl">Reference No</td>
+                                <td class="col">:</td>
+                                <td class="val">{{ $sale->reference }}</td>
+                            </tr>
+                            @endif
                         </table>
                     </div>
                 </div>
@@ -1506,11 +1514,11 @@
                             </tr>
                             @endif
 
-                            @if($showSalesRef && (!empty($salesOfficerName) || !empty($sale->reference)))
+                            @if($showSalesRef && !empty($salesOfficerName))
                             <tr>
-                                <td class="lbl">Sales Reference</td>
+                                <td class="lbl">Sales Officer</td>
                                 <td class="col">:</td>
-                                <td class="val">{{ $salesOfficerName ?: $sale->reference }}</td>
+                                <td class="val">{{ $salesOfficerName }}</td>
                             </tr>
                             @endif
 
