@@ -763,8 +763,8 @@
 
             if (!window.Swal) {
                 let withCustomer = confirm('With Customer? OK = With Customer, Cancel = Without Customer');
-                let withSrNo = confirm('With SR No? OK = With SR No, Cancel = Without SR No');
-                printSaleReport({ withCustomer: withCustomer, withSrNo: withSrNo, docType: 'all' });
+                let withInvoiceNo = confirm('With Invoice Number? OK = With Invoice Number, Cancel = Without Invoice Number');
+                printSaleReport({ withCustomer: withCustomer, withInvoiceNo: withInvoiceNo, docType: 'all' });
                 return;
             }
 
@@ -780,12 +780,12 @@
                             <input type="radio" name="saleCustOpt" value="without" style="margin:0;accent-color:#4f46e5;"> <span>Without Customer</span>
                         </label>
 
-                        <div style="font-weight:700;color:#334155;margin-bottom:5px;"><i class="fas fa-hashtag" style="color:#0891b2;"></i> SR Number</div>
+                        <div style="font-weight:700;color:#334155;margin-bottom:5px;"><i class="fas fa-file-invoice" style="color:#0891b2;"></i> Invoice Number</div>
                         <label style="display:flex;gap:8px;align-items:center;padding:6px 9px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:5px;cursor:pointer;">
-                            <input type="radio" name="saleSrOpt" value="with" checked style="margin:0;accent-color:#0891b2;"> <span>With SR No</span>
+                            <input type="radio" name="saleInvOpt" value="with" checked style="margin:0;accent-color:#0891b2;"> <span>With Invoice Number</span>
                         </label>
                         <label style="display:flex;gap:8px;align-items:center;padding:6px 9px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:10px;cursor:pointer;">
-                            <input type="radio" name="saleSrOpt" value="without" style="margin:0;accent-color:#0891b2;"> <span>Without SR No</span>
+                            <input type="radio" name="saleInvOpt" value="without" style="margin:0;accent-color:#0891b2;"> <span>Without Invoice Number</span>
                         </label>
 
                         <div style="font-weight:700;color:#334155;margin-bottom:5px;"><i class="fas fa-file-invoice" style="color:#059669;"></i> Document Type</div>
@@ -806,11 +806,11 @@
                 focusConfirm: false,
                 preConfirm: function () {
                     let c = document.querySelector('input[name="saleCustOpt"]:checked');
-                    let n = document.querySelector('input[name="saleSrOpt"]:checked');
+                    let n = document.querySelector('input[name="saleInvOpt"]:checked');
                     let d = document.querySelector('input[name="saleDocOpt"]:checked');
                     return {
                         withCustomer: !c || c.value === 'with',
-                        withSrNo: !n || n.value === 'with',
+                        withInvoiceNo: !n || n.value === 'with',
                         docType: d ? d.value : 'all'
                     };
                 }
@@ -838,15 +838,15 @@
             }
 
             let showCustomerCol = !!opts.withCustomer;
-            let showSrCol = !!opts.withSrNo;
+            let showInvoiceCol = !!opts.withInvoiceNo;
             let docLabel = docType === 'quotation' ? 'Only Quotations' : (docType === 'invoice' ? 'Only Invoices' : 'All (Quotations + Invoices)');
             let customerLabel = opts.withCustomer ? 'With Customer Name' : 'Without Customer';
-            let srLabel = showSrCol ? 'With SR No' : 'Without SR No';
+            let invoiceLabel = showInvoiceCol ? 'With Invoice Number' : 'Without Invoice Number';
 
             let head = '<tr>';
             head += '<th style="width:28px;" class="c">#</th>';
             head += '<th class="nw">Date</th>';
-            if (showSrCol) head += '<th>Invoice / SR No</th>';
+            if (showInvoiceCol) head += '<th>Invoice No</th>';
             if (showCustomerCol) head += '<th>Customer</th>';
             head += '<th>Ref / M.Bill</th><th>Products</th>';
             head += '<th class="c">Qty</th><th class="r">Price</th><th class="r">Total</th><th class="r">Net</th><th>Returns</th>';
@@ -881,7 +881,7 @@
                 body += '<tr>';
                 body += '<td class="c">' + (i + 1) + '</td>';
                 body += '<td class="nw">' + saleEsc(saleDateOnly(s.created_at)) + '</td>';
-                if (showSrCol) body += '<td class="b">' + saleEsc(s.invoice_no || '-') + '</td>';
+                if (showInvoiceCol) body += '<td class="b">' + saleEsc(s.invoice_no || '-') + '</td>';
                 if (showCustomerCol) body += '<td>' + saleEsc(s.customer_name || 'Walk-in') + '</td>';
                 body += '<td>' + saleEsc(s.reference || '-') + '</td>';
                 body += '<td>' + products + '</td>';
@@ -893,7 +893,7 @@
                 body += '</tr>';
             });
 
-            let totalCols = 9 + (showSrCol ? 1 : 0) + (showCustomerCol ? 1 : 0);
+            let totalCols = 9 + (showInvoiceCol ? 1 : 0) + (showCustomerCol ? 1 : 0);
             let leadCols = totalCols - 2;
             let foot = '<tfoot><tr>'
                 + '<td colspan="' + leadCols + '" class="r b">Grand Total:</td>'
@@ -910,7 +910,7 @@
                 + ' &nbsp;|&nbsp; Customer: ' + saleEsc(customerText)
                 + ' &nbsp;|&nbsp; Document: ' + saleEsc(docLabel)
                 + ' &nbsp;|&nbsp; ' + saleEsc(customerLabel)
-                + ' &nbsp;|&nbsp; ' + saleEsc(srLabel) + '</div>'
+                + ' &nbsp;|&nbsp; ' + saleEsc(invoiceLabel) + '</div>'
                 + '<div><b>Printed:</b> ' + saleEsc(new Date().toLocaleDateString())
                 + ' &nbsp;|&nbsp; <b>Total Records:</b> ' + rows.length
                 + ' &nbsp;|&nbsp; <b>Total Net:</b> ' + saleMoney(totalNet)
